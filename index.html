@@ -160,6 +160,10 @@
                         <span id="sync-status-dot" class="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
                         <span id="sync-status-text" class="text-[10px] uppercase tracking-wider font-medium text-graphite">Syncing</span>
                     </button>
+                    <!-- JSON Backup & Restore Button -->
+                    <button type="button" onclick="openBackupModal()" aria-label="JSON Backup & Restore" title="JSON Backup & Restore" class="w-8 h-8 rounded-full bg-white border border-hairline flex items-center justify-center text-charcoal active:bg-ivory shadow-[0_1px_4px_rgba(0,0,0,0.03)] cursor-pointer shrink-0">
+                        <i data-lucide="archive-restore" class="w-3.5 h-3.5 text-champagne"></i>
+                    </button>
                 </div>
             </div>
         </header>
@@ -745,6 +749,83 @@
 
                 <!-- Horizontal Scrollable Comparison Table -->
                 <div id="compare-table-container" class="overflow-x-auto no-scrollbar rounded-2xl border border-hairline bg-white shadow-[0_2px_10px_rgba(0,0,0,0.02)]"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- JSON BACKUP & RESTORE MODAL -->
+    <div id="backup-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-charcoal/50 backdrop-blur-xs" onclick="closeBackupModal(event)">
+        <div class="bg-alabaster border-t sm:border border-hairline rounded-t-3xl sm:rounded-3xl max-w-[480px] w-full max-h-[90dvh] overflow-y-auto no-scrollbar shadow-2xl sheet-animate safe-bottom" onclick="event.stopPropagation()">
+            <div class="sticky top-0 z-10 bg-white/95 backdrop-blur-xs px-4 pt-3 pb-2.5 flex items-center justify-between border-b border-hairline/70">
+                <span class="px-3 py-1 rounded-full text-[10px] uppercase tracking-[0.16em] font-semibold bg-champagneLight/70 text-charcoal border border-champagne/40">
+                    Data Archive
+                </span>
+                <div class="w-10 h-1 rounded-full bg-hairline"></div>
+                <button type="button" onclick="closeBackupModal()" aria-label="Close backup sheet" class="w-10 h-10 rounded-full bg-alabaster flex items-center justify-center text-graphite active:text-charcoal cursor-pointer">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+
+            <div class="p-5 space-y-4">
+                <div>
+                    <h2 class="editorial-title text-2xl text-charcoal font-medium leading-tight">JSON Backup &amp; Restore</h2>
+                    <p class="text-xs text-graphite mt-0.5 leading-relaxed">Export your fragrance collection as a portable JSON file or restore from a saved backup. Restored entries automatically sync to Firebase.</p>
+                </div>
+
+                <!-- Export Backup Card -->
+                <div class="bg-white rounded-2xl border border-hairline p-4 space-y-3 shadow-[0_2px_10px_rgba(0,0,0,0.02)]">
+                    <div class="flex items-start justify-between gap-2">
+                        <div>
+                            <span class="text-[10px] uppercase tracking-wider text-champagne font-semibold block">Export</span>
+                            <h3 class="editorial-title text-lg text-charcoal font-medium">Download JSON Backup</h3>
+                            <p class="text-[11px] text-graphite mt-0.5">Save all <strong id="backup-export-count" class="text-charcoal">0</strong> entries (including notes, prices &amp; photos).</p>
+                        </div>
+                        <div class="w-9 h-9 rounded-full bg-alabaster border border-hairline flex items-center justify-center shrink-0">
+                            <i data-lucide="download" class="w-4 h-4 text-champagne"></i>
+                        </div>
+                    </div>
+                    <button type="button" onclick="exportCollectionJSON()" class="w-full min-h-[42px] rounded-full bg-charcoal text-white text-xs uppercase tracking-[0.14em] font-medium active:bg-champagne transition flex items-center justify-center gap-2 cursor-pointer">
+                        <i data-lucide="file-down" class="w-4 h-4"></i>
+                        <span>Export JSON File</span>
+                    </button>
+                </div>
+
+                <!-- Import / Restore Backup Card -->
+                <div class="bg-white rounded-2xl border border-hairline p-4 space-y-3 shadow-[0_2px_10px_rgba(0,0,0,0.02)]">
+                    <div class="flex items-start justify-between gap-2">
+                        <div>
+                            <span class="text-[10px] uppercase tracking-wider text-champagne font-semibold block">Restore</span>
+                            <h3 class="editorial-title text-lg text-charcoal font-medium">Import JSON File</h3>
+                            <p class="text-[11px] text-graphite mt-0.5">Choose how to restore entries from your backup file:</p>
+                        </div>
+                        <div class="w-9 h-9 rounded-full bg-alabaster border border-hairline flex items-center justify-center shrink-0">
+                            <i data-lucide="upload" class="w-4 h-4 text-champagne"></i>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <label class="cursor-pointer">
+                            <input type="radio" name="import-mode" value="merge" class="peer sr-only" checked="">
+                            <div class="p-2.5 rounded-xl border border-hairline bg-alabaster text-center peer-checked:bg-champagneLight/70 peer-checked:border-champagne transition">
+                                <span class="block text-[11px] font-semibold text-charcoal">Merge</span>
+                                <span class="block text-[9px] text-graphite mt-0.5">Add &amp; update items</span>
+                            </div>
+                        </label>
+                        <label class="cursor-pointer">
+                            <input type="radio" name="import-mode" value="replace" class="peer sr-only">
+                            <div class="p-2.5 rounded-xl border border-hairline bg-alabaster text-center peer-checked:bg-champagneLight/70 peer-checked:border-champagne transition">
+                                <span class="block text-[11px] font-semibold text-charcoal">Replace All</span>
+                                <span class="block text-[9px] text-graphite mt-0.5">Overwrite archive</span>
+                            </div>
+                        </label>
+                    </div>
+
+                    <label for="backup-file-input" class="w-full min-h-[44px] px-4 rounded-full border border-dashed border-champagne bg-alabaster/90 active:bg-champagneLight/40 flex items-center justify-center gap-2 text-xs uppercase tracking-[0.12em] font-medium text-charcoal cursor-pointer transition">
+                        <i data-lucide="folder-open" class="w-4 h-4 text-champagne"></i>
+                        <span>Select .JSON Backup</span>
+                        <input id="backup-file-input" type="file" accept=".json,application/json" class="hidden" onchange="handleImportJSONFile(event)">
+                    </label>
+                </div>
             </div>
         </div>
     </div>
@@ -1573,6 +1654,105 @@
                 modal.classList.add('hidden');
                 modal.classList.remove('flex');
             }
+        }
+
+        /* ================= JSON BACKUP & RESTORE SYSTEM ================= */
+        function openBackupModal() {
+            const countEl = document.getElementById('backup-export-count');
+            if (countEl) countEl.textContent = String(collection.length);
+            const modal = document.getElementById('backup-modal');
+            if (modal) {
+                modal.classList.remove('hidden');
+                modal.classList.add('flex');
+            }
+            if (window.lucide) lucide.createIcons();
+        }
+
+        function closeBackupModal(event) {
+            if (event && event.target !== event.currentTarget) return;
+            const modal = document.getElementById('backup-modal');
+            if (modal) {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }
+        }
+
+        function exportCollectionJSON() {
+            try {
+                const payload = {
+                    app: "Yuenying's Scented World",
+                    version: 1,
+                    exportedAt: new Date().toISOString(),
+                    count: collection.length,
+                    collection: collection
+                };
+                const jsonStr = JSON.stringify(payload, null, 2);
+                const blob = new Blob([jsonStr], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const dateStamp = new Date().toISOString().slice(0, 10);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `yuenying-scented-world-${dateStamp}.json`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                showToast(`Exported ${collection.length} item(s) to JSON`);
+            } catch (err) {
+                console.error('Export JSON error:', err);
+                showToast('Failed to export JSON');
+            }
+        }
+
+        function handleImportJSONFile(event) {
+            const file = event.target.files?.[0];
+            if (!file) return;
+
+            const mode = document.querySelector('input[name="import-mode"]:checked')?.value || 'merge';
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    const parsed = JSON.parse(e.target.result);
+                    const rawItems = Array.isArray(parsed)
+                        ? parsed
+                        : (Array.isArray(parsed?.collection) ? parsed.collection : null);
+
+                    if (!rawItems) {
+                        showToast('Invalid backup JSON format');
+                        return;
+                    }
+
+                    const normalizedItems = rawItems
+                        .filter(item => item && (item.name || item.brand))
+                        .map((item, idx) => normalizeEntry(item, idx));
+
+                    if (normalizedItems.length === 0) {
+                        showToast('No valid fragrance entries found');
+                        return;
+                    }
+
+                    if (mode === 'replace') {
+                        collection = normalizedItems;
+                    } else {
+                        const existingMap = new Map(collection.map(item => [item.id, item]));
+                        normalizedItems.forEach(item => {
+                            existingMap.set(item.id, item);
+                        });
+                        collection = Array.from(existingMap.values());
+                    }
+
+                    saveCollection();
+                    renderCollection();
+                    closeBackupModal();
+                    showToast(`${mode === 'replace' ? 'Restored' : 'Merged'} ${normalizedItems.length} item(s)`);
+                } catch (err) {
+                    console.error('Import JSON parse error:', err);
+                    showToast('Could not read JSON file');
+                } finally {
+                    event.target.value = '';
+                }
+            };
+            reader.readAsText(file);
         }
 
         function renderComparisonTable(items) {
