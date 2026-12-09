@@ -757,6 +757,11 @@
                         <i data-lucide="file-down" class="w-4 h-4 text-champagne"></i>
                         <span>Download Backup (.json)</span>
                     </button>
+
+                    <button type="button" onclick="downloadIngredientsBackup()" class="w-full min-h-[40px] rounded-full border border-champagne/60 bg-champagneLight/45 text-charcoal text-[11px] uppercase tracking-[0.12em] font-medium active:bg-champagneLight transition flex items-center justify-center gap-2 cursor-pointer">
+                        <i data-lucide="sprout" class="w-4 h-4 text-champagne"></i>
+                        <span>Export Ingredients List (.md)</span>
+                    </button>
                 </div>
 
                 <!-- SECTION B: RESTORE BACKUP -->
@@ -1724,6 +1729,60 @@
             } catch (err) {
                 console.error('Export backup error:', err);
                 showToast('Failed to generate backup file');
+            }
+        }
+
+        function downloadIngredientsBackup() {
+            try {
+                const now = new Date();
+                const yyyy = now.getFullYear();
+                const mm = String(now.getMonth() + 1).padStart(2, '0');
+                const dd = String(now.getDate()).padStart(2, '0');
+                const hh = String(now.getHours()).padStart(2, '0');
+                const min = String(now.getMinutes()).padStart(2, '0');
+                const timestamp = `${yyyy}-${mm}-${dd}_${hh}${min}`;
+                const dateLabel = now.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+
+                const lines = [
+                    `# Yuenying's Scented World — Perfume Ingredients Backup`,
+                    `**Exported:** ${dateLabel} | **Total Fragrances:** ${window.collection.length}`,
+                    ``,
+                    `---`
+                ];
+
+                window.collection.forEach((rawItem, idx) => {
+                    const item = normalizeEntry(rawItem, idx);
+                    lines.push(``);
+                    lines.push(`### ${idx + 1}. ${item.brand} — ${item.name}`);
+                    lines.push(`- **Category:** ${item.category} (${item.volume} mL)`);
+                    lines.push(`- **香調 / General Notes:** ${item.generalNotes || '—'}`);
+                    lines.push(`- **前調 / Top Notes:**`);
+                    lines.push(`  - 中：${item.topNotesZh || '—'}`);
+                    lines.push(`  - EN: ${item.topNotesEn || '—'}`);
+                    lines.push(`- **中調 / Heart Notes:**`);
+                    lines.push(`  - 中：${item.heartNotesZh || '—'}`);
+                    lines.push(`  - EN: ${item.heartNotesEn || '—'}`);
+                    lines.push(`- **後調 / Base Notes:**`);
+                    lines.push(`  - 中：${item.baseNotesZh || '—'}`);
+                    lines.push(`  - EN: ${item.baseNotesEn || '—'}`);
+                    lines.push(``);
+                    lines.push(`---`);
+                });
+
+                const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `yuenying-ingredients-backup-${timestamp}.md`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+                showToast(`Exported ingredients for ${window.collection.length} fragrances`);
+            } catch (err) {
+                console.error('Export ingredients error:', err);
+                showToast('Failed to export ingredients list');
             }
         }
 
