@@ -155,10 +155,11 @@
                 </div>
 
                 <div class="flex items-center gap-1.5 shrink-0">
-                    <!-- Unified Backup & Restore Button -->
-                    <button type="button" onclick="openBackupModal()" aria-label="Backup and Restore collection" title="Backup &amp; Restore" class="w-9 h-9 rounded-full bg-white active:bg-charcoal text-charcoal active:text-white border border-hairline flex items-center justify-center transition-colors shadow-[0_1px_4px_rgba(0,0,0,0.03)] cursor-pointer touch-manipulation">
-                        <i data-lucide="archive-restore" class="w-[16px] h-[16px] text-champagne"></i>
-                    </button>
+                    <!-- Live Firebase Realtime Sync Status Indicator -->
+                    <div id="sync-status-pill" aria-live="polite" title="Firebase Realtime Database Sync Status" class="h-8 px-2.5 rounded-full bg-white border border-hairline flex items-center gap-1.5 shadow-[0_1px_4px_rgba(0,0,0,0.03)] select-none">
+                        <span id="sync-status-dot" class="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
+                        <span id="sync-status-text" class="text-[10px] uppercase tracking-wider font-medium text-graphite">Syncing</span>
+                    </div>
                 </div>
             </div>
         </header>
@@ -712,122 +713,6 @@
         </div>
     </div>
 
-    <!-- BACKUP & RESTORE MODAL -->
-    <div id="backup-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-charcoal/50 backdrop-blur-xs" onclick="closeBackupModal(event)">
-        <div class="bg-alabaster border-t sm:border border-hairline rounded-t-3xl sm:rounded-3xl max-w-[480px] w-full max-h-[90dvh] overflow-y-auto no-scrollbar shadow-2xl sheet-animate safe-bottom" onclick="event.stopPropagation()">
-            
-            <!-- Modal Header -->
-            <div class="sticky top-0 z-10 bg-white/95 backdrop-blur-xs px-4 pt-3 pb-2.5 flex items-center justify-between border-b border-hairline/70">
-                <span class="px-3 py-1 rounded-full text-[10px] uppercase tracking-[0.16em] font-semibold bg-champagneLight/70 text-charcoal border border-champagne/40">
-                    Archive Backup
-                </span>
-                <div class="w-10 h-1 rounded-full bg-hairline"></div>
-                <button type="button" onclick="closeBackupModal()" aria-label="Close backup sheet" class="w-10 h-10 rounded-full bg-alabaster flex items-center justify-center text-graphite active:text-charcoal cursor-pointer">
-                    <i data-lucide="x" class="w-4 h-4"></i>
-                </button>
-            </div>
-
-            <div class="p-5 space-y-4">
-                <div>
-                    <h2 class="editorial-title text-2xl text-charcoal font-medium leading-tight">Backup &amp; Restore</h2>
-                    <p class="text-xs text-graphite mt-1 leading-relaxed">Download a complete snapshot of your fragrance archive or restore entries from a previously exported JSON backup.</p>
-                </div>
-
-                <!-- SECTION A: EXPORT / DOWNLOAD BACKUP -->
-                <div class="bg-white rounded-2xl border border-hairline p-4 space-y-3 shadow-[0_2px_10px_rgba(0,0,0,0.02)]">
-                    <div class="flex items-start justify-between gap-2">
-                        <div class="flex items-center gap-2.5">
-                            <div class="w-9 h-9 rounded-full bg-champagneLight/80 border border-champagne/40 flex items-center justify-center text-champagne shrink-0">
-                                <i data-lucide="download" class="w-4 h-4"></i>
-                            </div>
-                            <div>
-                                <h3 class="text-xs font-semibold uppercase tracking-wider text-charcoal">Export Collection</h3>
-                                <p id="backup-export-summary" class="text-[11px] text-graphite mt-0.5">0 fragrances ready for export</p>
-                            </div>
-                        </div>
-                    </div>
-
-                    <button type="button" onclick="downloadBackupJSON()" class="w-full min-h-[42px] rounded-full bg-charcoal text-white text-[11px] uppercase tracking-[0.14em] font-medium active:bg-champagne transition shadow-xs flex items-center justify-center gap-2 cursor-pointer">
-                        <i data-lucide="file-down" class="w-4 h-4 text-champagne"></i>
-                        <span>Download Backup (.json)</span>
-                    </button>
-                </div>
-
-                <!-- SECTION B: RESTORE BACKUP -->
-                <div class="bg-white rounded-2xl border border-hairline p-4 space-y-3.5 shadow-[0_2px_10px_rgba(0,0,0,0.02)]">
-                    <div class="flex items-center gap-2.5">
-                        <div class="w-9 h-9 rounded-full bg-ivory border border-hairline flex items-center justify-center text-champagne shrink-0">
-                            <i data-lucide="upload" class="w-4 h-4"></i>
-                        </div>
-                        <div>
-                            <h3 class="text-xs font-semibold uppercase tracking-wider text-charcoal">Restore Backup</h3>
-                            <p class="text-[11px] text-graphite mt-0.5">Select a .json backup file to preview &amp; restore</p>
-                        </div>
-                    </div>
-
-                    <!-- File Picker -->
-                    <label for="restore-file-input" class="w-full min-h-[46px] px-4 py-3 rounded-2xl border border-dashed border-champagne/70 bg-alabaster/90 active:bg-champagneLight/30 cursor-pointer flex flex-col items-center justify-center gap-1 transition text-center">
-                        <div class="flex items-center gap-1.5 text-xs font-medium text-charcoal">
-                            <i data-lucide="folder-open" class="w-4 h-4 text-champagne"></i>
-                            <span id="restore-file-label">Choose Backup File (.json)</span>
-                        </div>
-                        <span class="text-[10px] text-graphite/70">Supports Yuenying's Scented World archive files</span>
-                        <input id="restore-file-input" type="file" accept=".json,application/json" class="hidden" onchange="handleRestoreFileSelect(event)">
-                    </label>
-
-                    <!-- Validation Error Box -->
-                    <div id="restore-error-box" class="hidden rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700 flex items-start gap-2">
-                        <i data-lucide="alert-circle" class="w-4 h-4 shrink-0 mt-0.5"></i>
-                        <span id="restore-error-text">Invalid backup file format.</span>
-                    </div>
-
-                    <!-- Preview & Restore Options -->
-                    <div id="restore-preview-panel" class="hidden space-y-3 pt-1">
-                        <div class="rounded-xl bg-alabaster border border-hairline p-3 space-y-2">
-                            <div class="flex items-center justify-between border-b border-hairline/70 pb-1.5">
-                                <span class="text-[10px] uppercase tracking-wider font-semibold text-charcoal">Backup Preview</span>
-                                <span id="restore-preview-count" class="px-2 py-0.5 rounded-full bg-champagneLight text-charcoal text-[10px] font-semibold">0 Items</span>
-                            </div>
-                            <p id="restore-preview-meta" class="text-[10px] text-graphite"></p>
-                            <div id="restore-preview-list" class="max-h-32 overflow-y-auto space-y-1 pr-1 text-[11px] text-charcoal"></div>
-                        </div>
-
-                        <!-- Mode Selection: Merge vs Replace -->
-                        <div class="space-y-1.5">
-                            <span class="block text-[10px] uppercase tracking-wider text-graphite font-medium">Restore Mode</span>
-                            <div class="grid grid-cols-2 gap-2">
-                                <label class="cursor-pointer">
-                                    <input type="radio" name="restore-mode" value="merge" class="peer sr-only" checked="">
-                                    <div class="p-2.5 rounded-xl border border-hairline bg-alabaster text-left peer-checked:bg-charcoal peer-checked:text-white peer-checked:border-charcoal transition-all">
-                                        <span class="block text-[11px] font-semibold">Merge</span>
-                                        <span class="block text-[9px] opacity-80 mt-0.5">Keep existing &amp; add/update</span>
-                                    </div>
-                                </label>
-                                <label class="cursor-pointer">
-                                    <input type="radio" name="restore-mode" value="replace" class="peer sr-only">
-                                    <div class="p-2.5 rounded-xl border border-hairline bg-alabaster text-left peer-checked:bg-charcoal peer-checked:text-white peer-checked:border-charcoal transition-all">
-                                        <span class="block text-[11px] font-semibold">Replace All</span>
-                                        <span class="block text-[9px] opacity-80 mt-0.5">Overwrite current archive</span>
-                                    </div>
-                                </label>
-                            </div>
-                        </div>
-
-                        <div class="flex items-center gap-2 pt-1">
-                            <button type="button" onclick="resetRestoreState()" class="min-h-[40px] px-3.5 rounded-full border border-hairline bg-white text-[10px] uppercase tracking-wider font-medium text-graphite active:text-charcoal cursor-pointer">
-                                Clear
-                            </button>
-                            <button type="button" onclick="executeRestoreBackup()" class="flex-1 min-h-[42px] rounded-full bg-charcoal text-white text-[11px] uppercase tracking-[0.14em] font-medium active:bg-champagne transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer">
-                                <i data-lucide="check-circle-2" class="w-4 h-4 text-champagne"></i>
-                                <span>Confirm Restore</span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
     <!-- COMPARE MODAL -->
     <div id="compare-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-charcoal/50 backdrop-blur-xs" onclick="closeCompareModal(event)">
         <div class="bg-alabaster border-t sm:border border-hairline rounded-t-3xl sm:rounded-3xl max-w-[480px] w-full max-h-[90dvh] overflow-y-auto no-scrollbar shadow-2xl sheet-animate safe-bottom" onclick="event.stopPropagation()">
@@ -878,6 +763,126 @@
     </div>
 
     <!-- SCRIPT -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getDatabase, ref, set, onValue } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-database.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyACpj-tHj6vNC45uhroZ-gWtg9oLo2lyrk",
+            authDomain: "myscent-tyy37.firebaseapp.com",
+            projectId: "myscent-tyy37",
+            storageBucket: "myscent-tyy37.firebasestorage.app",
+            messagingSenderId: "952254751144",
+            appId: "1:952254751144:web:af8259984e1f7c56fc3d9d",
+            databaseURL: "https://myscent-tyy37-default-rtdb.firebaseio.com"
+        };
+
+        const firebaseApp = initializeApp(firebaseConfig);
+        const firebaseAuth = getAuth(firebaseApp);
+        const realtimeDb = getDatabase(firebaseApp);
+        const collectionDbRef = ref(realtimeDb, 'yuenying_scented_world/collection');
+        const connectedRef = ref(realtimeDb, '.info/connected');
+
+        let isSyncingFromCloud = false;
+        let hasLoadedFromCloud = false;
+        let isFirebaseConnected = false;
+
+        function updateSyncStatusUI(state) {
+            const dotEl = document.getElementById('sync-status-dot');
+            const textEl = document.getElementById('sync-status-text');
+            if (!dotEl || !textEl) return;
+
+            if (state === 'syncing') {
+                dotEl.className = 'w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0';
+                textEl.textContent = 'Syncing';
+                textEl.className = 'text-[10px] uppercase tracking-wider font-medium text-graphite';
+            } else if (state === 'synced') {
+                dotEl.className = 'w-2 h-2 rounded-full bg-emerald-600 shrink-0';
+                textEl.textContent = 'Synced';
+                textEl.className = 'text-[10px] uppercase tracking-wider font-semibold text-charcoal';
+            } else if (state === 'offline') {
+                dotEl.className = 'w-2 h-2 rounded-full bg-red-500 shrink-0';
+                textEl.textContent = 'Offline';
+                textEl.className = 'text-[10px] uppercase tracking-wider font-medium text-red-700';
+            }
+        }
+
+        window.syncCollectionToFirebase = function(items) {
+            if (isSyncingFromCloud) return;
+            updateSyncStatusUI('syncing');
+            try {
+                const payload = Array.isArray(items) ? items : [];
+                set(collectionDbRef, payload)
+                    .then(() => {
+                        updateSyncStatusUI(isFirebaseConnected ? 'synced' : 'offline');
+                    })
+                    .catch((err) => {
+                        console.warn('Firebase RTDB write warning:', err);
+                        updateSyncStatusUI('offline');
+                    });
+            } catch (err) {
+                console.warn('Firebase RTDB sync error:', err);
+                updateSyncStatusUI('offline');
+            }
+        };
+
+        onValue(connectedRef, (snap) => {
+            isFirebaseConnected = Boolean(snap.val());
+            if (!isFirebaseConnected) {
+                updateSyncStatusUI('offline');
+            } else if (hasLoadedFromCloud) {
+                updateSyncStatusUI('synced');
+            } else {
+                updateSyncStatusUI('syncing');
+            }
+        });
+
+        window.addEventListener('offline', () => {
+            isFirebaseConnected = false;
+            updateSyncStatusUI('offline');
+        });
+
+        function attachRealtimeListener() {
+            updateSyncStatusUI('syncing');
+            onValue(collectionDbRef, (snapshot) => {
+                const val = snapshot.val();
+                isSyncingFromCloud = true;
+                try {
+                    if (val === null || val === undefined) {
+                        if (!hasLoadedFromCloud && Array.isArray(window.collection) && window.collection.length > 0) {
+                            isSyncingFromCloud = false;
+                            window.syncCollectionToFirebase(window.collection);
+                        }
+                    } else {
+                        const rawArray = Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
+                        if (typeof window.applyRemoteCollection === 'function') {
+                            window.applyRemoteCollection(rawArray);
+                        }
+                    }
+                    hasLoadedFromCloud = true;
+                    updateSyncStatusUI(isFirebaseConnected ? 'synced' : 'offline');
+                } finally {
+                    isSyncingFromCloud = false;
+                }
+            }, (error) => {
+                console.warn('Firebase RTDB listener error:', error);
+                updateSyncStatusUI('offline');
+            });
+        }
+
+        signInAnonymously(firebaseAuth).catch((err) => {
+            console.warn('Anonymous auth fallback:', err);
+            attachRealtimeListener();
+        });
+
+        onAuthStateChanged(firebaseAuth, (user) => {
+            if (user && !hasLoadedFromCloud) {
+                attachRealtimeListener();
+            }
+        });
+    </script>
+
     <script>
         /* ================= APP ICON & PWA HOME SCREEN SETUP ================= */
         (function initAppIcons() {
@@ -979,8 +984,6 @@
         let pendingDeleteId = null;
         let color1Selected = false;
         let color2Selected = false;
-        let pendingRestoreItems = null;
-        let pendingRestoreMeta = null;
 
         const VOLUME_PRESETS = {
             Bottle: [10, 15, 50, 60, 100],
@@ -1123,218 +1126,16 @@
 
         function saveCollection() {
             persistLocalFallback();
-        }
-
-        /* ================= BACKUP & RESTORE FUNCTIONS ================= */
-
-        function openBackupModal() {
-            resetRestoreState();
-            const summaryEl = document.getElementById('backup-export-summary');
-            if (summaryEl) {
-                summaryEl.textContent = `${collection.length} ${collection.length === 1 ? 'fragrance' : 'fragrances'} ready for export`;
-            }
-            const modal = document.getElementById('backup-modal');
-            modal.classList.remove('hidden');
-            modal.classList.add('flex');
-            if (window.lucide) lucide.createIcons();
-        }
-
-        function closeBackupModal(event) {
-            if (event && event.target !== event.currentTarget) return;
-            const modal = document.getElementById('backup-modal');
-            modal.classList.add('hidden');
-            modal.classList.remove('flex');
-            resetRestoreState();
-        }
-
-        function downloadBackupJSON() {
-            try {
-                const now = new Date();
-                const yyyy = now.getFullYear();
-                const mm = String(now.getMonth() + 1).padStart(2, '0');
-                const dd = String(now.getDate()).padStart(2, '0');
-                const hh = String(now.getHours()).padStart(2, '0');
-                const min = String(now.getMinutes()).padStart(2, '0');
-                const timestamp = `${yyyy}-${mm}-${dd}_${hh}${min}`;
-
-                const backupPayload = {
-                    app: "Yuenying's Scented World",
-                    version: 1,
-                    exportedAt: now.toISOString(),
-                    totalItems: collection.length,
-                    items: collection.map((item, idx) => normalizeEntry(item, idx))
-                };
-
-                const jsonString = JSON.stringify(backupPayload, null, 2);
-                const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
-                const url = URL.createObjectURL(blob);
-
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = `yuenying-scented-world-backup-${timestamp}.json`;
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-
-                showToast(`Exported ${collection.length} fragrances`);
-            } catch (err) {
-                console.error('Export backup error:', err);
-                showToast('Failed to generate backup file');
+            if (typeof window.syncCollectionToFirebase === 'function') {
+                window.syncCollectionToFirebase(collection);
             }
         }
 
-        function resetRestoreState() {
-            pendingRestoreItems = null;
-            pendingRestoreMeta = null;
-            const fileInput = document.getElementById('restore-file-input');
-            if (fileInput) fileInput.value = '';
-            const fileLabel = document.getElementById('restore-file-label');
-            if (fileLabel) fileLabel.textContent = 'Choose Backup File (.json)';
-            const errorBox = document.getElementById('restore-error-box');
-            if (errorBox) errorBox.classList.add('hidden');
-            const previewPanel = document.getElementById('restore-preview-panel');
-            if (previewPanel) previewPanel.classList.add('hidden');
-            const mergeRadio = document.querySelector('input[name="restore-mode"][value="merge"]');
-            if (mergeRadio) mergeRadio.checked = true;
-        }
-
-        function showRestoreError(message) {
-            pendingRestoreItems = null;
-            pendingRestoreMeta = null;
-            const previewPanel = document.getElementById('restore-preview-panel');
-            if (previewPanel) previewPanel.classList.add('hidden');
-            const errorBox = document.getElementById('restore-error-box');
-            const errorText = document.getElementById('restore-error-text');
-            if (errorBox && errorText) {
-                errorText.textContent = message;
-                errorBox.classList.remove('hidden');
-            }
-            if (window.lucide) lucide.createIcons();
-        }
-
-        function handleRestoreFileSelect(event) {
-            const file = event.target.files[0];
-            if (!file) return;
-
-            const fileLabel = document.getElementById('restore-file-label');
-            if (fileLabel) fileLabel.textContent = file.name;
-
-            const errorBox = document.getElementById('restore-error-box');
-            if (errorBox) errorBox.classList.add('hidden');
-
-            const reader = new FileReader();
-            reader.onload = function(e) {
-                try {
-                    const parsed = JSON.parse(e.target.result);
-                    let rawList = null;
-                    let exportedAt = null;
-
-                    if (Array.isArray(parsed)) {
-                        rawList = parsed;
-                    } else if (parsed && typeof parsed === 'object') {
-                        if (Array.isArray(parsed.items)) rawList = parsed.items;
-                        else if (Array.isArray(parsed.collection)) rawList = parsed.collection;
-                        exportedAt = parsed.exportedAt || null;
-                    }
-
-                    if (!Array.isArray(rawList) || rawList.length === 0) {
-                        showRestoreError('No valid fragrance entries found in this JSON file.');
-                        return;
-                    }
-
-                    const validNormalized = rawList
-                        .filter(entry => entry && typeof entry === 'object' && (entry.name || entry.brand))
-                        .map((entry, idx) => normalizeEntry(entry, idx));
-
-                    if (validNormalized.length === 0) {
-                        showRestoreError('The selected file does not contain valid fragrance records.');
-                        return;
-                    }
-
-                    pendingRestoreItems = validNormalized;
-                    pendingRestoreMeta = {
-                        fileName: file.name,
-                        exportedAt
-                    };
-
-                    renderRestorePreview();
-                } catch (err) {
-                    console.error('JSON parse error:', err);
-                    showRestoreError('Unable to read JSON file. Please select a valid backup file.');
-                }
-            };
-            reader.onerror = function() {
-                showRestoreError('Error reading the selected file.');
-            };
-            reader.readAsText(file);
-        }
-
-        function renderRestorePreview() {
-            if (!pendingRestoreItems || pendingRestoreItems.length === 0) return;
-
-            const previewPanel = document.getElementById('restore-preview-panel');
-            const countEl = document.getElementById('restore-preview-count');
-            const metaEl = document.getElementById('restore-preview-meta');
-            const listEl = document.getElementById('restore-preview-list');
-
-            countEl.textContent = `${pendingRestoreItems.length} ${pendingRestoreItems.length === 1 ? 'Item' : 'Items'}`;
-
-            if (pendingRestoreMeta && pendingRestoreMeta.exportedAt) {
-                const dt = new Date(pendingRestoreMeta.exportedAt);
-                const formattedDt = !isNaN(dt.getTime())
-                    ? dt.toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-                    : pendingRestoreMeta.exportedAt;
-                metaEl.textContent = `Backup created: ${formattedDt}`;
-            } else {
-                metaEl.textContent = `File: ${pendingRestoreMeta?.fileName || 'backup.json'}`;
-            }
-
-            listEl.innerHTML = pendingRestoreItems.map(item => `
-                <div class="flex items-center justify-between gap-2 py-1 border-b border-hairline/50 last:border-b-0">
-                    <div class="truncate">
-                        <span class="font-semibold text-champagne uppercase text-[9px] tracking-wider mr-1">${escapeHTML(item.brand)}</span>
-                        <span class="text-charcoal font-medium">${escapeHTML(item.name)}</span>
-                    </div>
-                    <span class="text-[9px] text-graphite shrink-0">${escapeHTML(item.category)} · ${item.volume}mL</span>
-                </div>
-            `).join('');
-
-            previewPanel.classList.remove('hidden');
-            if (window.lucide) lucide.createIcons();
-        }
-
-        async function executeRestoreBackup() {
-            if (!pendingRestoreItems || pendingRestoreItems.length === 0) {
-                showToast('Please select a valid backup file first');
-                return;
-            }
-
-            const modeInput = document.querySelector('input[name="restore-mode"]:checked');
-            const mode = modeInput ? modeInput.value : 'merge';
-
-            if (mode === 'replace') {
-                collection = pendingRestoreItems.map((item, idx) => normalizeEntry(item, idx));
-                saveCollection();
-                closeBackupModal();
-                renderCollection();
-                showToast(`Restored ${collection.length} fragrances (Replaced)`);
-            } else {
-                const mapById = new Map();
-                collection.forEach(item => mapById.set(item.id, item));
-                let addedOrUpdated = 0;
-                pendingRestoreItems.forEach((item, idx) => {
-                    const normalized = normalizeEntry(item, idx);
-                    mapById.set(normalized.id, normalized);
-                    addedOrUpdated++;
-                });
-                collection = Array.from(mapById.values());
-                saveCollection();
-                closeBackupModal();
-                renderCollection();
-                showToast(`Merged ${addedOrUpdated} fragrances into collection`);
-            }
-        }
+        window.applyRemoteCollection = function(rawList) {
+            collection = rawList.map((item, idx) => normalizeEntry(item, idx));
+            persistLocalFallback();
+            renderCollection();
+        };
 
         /* ================= CORE APP LOGIC ================= */
 
@@ -2704,7 +2505,6 @@
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
                 closeDetailModal();
-                closeBackupModal();
                 closeCompareModal();
             }
         });
