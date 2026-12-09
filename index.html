@@ -123,7 +123,7 @@
             <div class="px-4 h-14 flex items-center justify-between gap-2">
                 <div class="flex items-center gap-2 cursor-pointer min-h-[44px] min-w-0" onclick="switchView('collection')">
                     <div class="w-8 h-8 rounded-full border border-champagne/60 flex items-center justify-center bg-white shrink-0 p-1">
-                        <!-- Custom Perfume Bottle Emblem matching uploaded illustration -->
+                        <!-- Custom Perfume Bottle Emblem -->
                         <svg class="w-full h-full text-charcoal" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
                             <!-- Spray Atomizer Nozzle -->
                             <path d="M51 24V15C51 11.5 54.5 9 60 9C65.5 9 69 11.5 69 15V24H51Z" fill="currentColor"/>
@@ -838,7 +838,7 @@
         </div>
     </div>
 
-    <!-- SCRIPT -->
+    <!-- FIREBASE REALTIME DATABASE MODULE -->
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
@@ -999,10 +999,8 @@
             });
         }
 
-        // Attach Realtime Database listener immediately so it works with or without Anonymous Auth
         attachRealtimeListener();
 
-        // Also sign in anonymously in background in case Firebase RTDB Rules check auth != null
         signInAnonymously(firebaseAuth).catch((err) => {
             console.warn('Anonymous sign-in skipped:', err?.code || err);
         });
@@ -1014,6 +1012,7 @@
         });
     </script>
 
+    <!-- APPLICATION LOGIC -->
     <script>
         /* ================= STATE & STORAGE ================= */
         const STORAGE_KEY = 'yuenying_scented_world_v1';
@@ -1760,7 +1759,6 @@
             const sharedBox = document.getElementById('compare-shared-notes-box');
             const sharedList = document.getElementById('compare-shared-notes-list');
 
-            // Detect shared ingredients across selected perfumes
             const perItemIngs = items.map(item => getAllEntryIngredients(item));
             const sharedIngredients = [];
             perItemIngs[0].forEach(ing => {
@@ -2329,7 +2327,6 @@
             document.getElementById('input-base-notes-en').value = item.baseNotes?.en || '';
             document.getElementById('input-remarks').value = item.remarks || '';
 
-            // Show Edit-only controls (Colors & Empty status)
             document.getElementById('edit-color-picker-section').classList.remove('hidden');
             selectedColors = Array.isArray(item.colors) ? [...item.colors] : [];
             if (selectedColors[0]) document.getElementById('input-color-1').value = selectedColors[0];
