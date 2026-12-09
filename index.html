@@ -783,10 +783,17 @@
         let hasLoadedFromCloud = false;
         let isFirebaseConnected = false;
         let lastSyncError = '';
+        const REST_ENDPOINT = `${firebaseConfig.databaseURL}/yuenying_scented_world/collection.json`;
 
         window.showSyncDiagnostic = function() {
+            const localItems = typeof window.getCollectionData === 'function' ? window.getCollectionData() : [];
             if (isFirebaseConnected && hasLoadedFromCloud) {
-                showToast('Connected & synced with Firebase RTDB');
+                if (localItems.length > 0) {
+                    window.syncCollectionToFirebase(localItems);
+                    showToast(`Synced & pushed ${localItems.length} item(s) to cloud`);
+                } else {
+                    showToast('Connected & synced with Firebase RTDB');
+                }
             } else if (lastSyncError) {
                 showToast(`Sync issue: ${lastSyncError}`);
             } else {
@@ -795,39 +802,51 @@
         };
 
         function updateSyncStatusUI(state) {
-            const dotEl = document.getElementById('sync-status-dot');
-            const textEl = document.getElementById('sync-status-text');
-            if (!dotEl || !textEl) return;
+            const dot = document.getElementById('sync-status-dot');
+            const text = document.getElementById('sync-status-text');
+            if (!dot || !text) return;
 
-            if (state === 'syncing') {
-                dotEl.className = 'w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0';
-                textEl.textContent = 'Syncing';
-                textEl.className = 'text-[10px] uppercase tracking-wider font-medium text-graphite';
-            } else if (state === 'synced') {
-                dotEl.className = 'w-2 h-2 rounded-full bg-emerald-600 shrink-0';
-                textEl.textContent = 'Synced';
-                textEl.className = 'text-[10px] uppercase tracking-wider font-semibold text-charcoal';
+            dot.classList.remove('bg-amber-500', 'bg-emerald-500', 'bg-rose-500', 'animate-pulse');
+
+            if (state === 'synced') {
+                dot.classList.add('bg-emerald-500');
+                text.textContent = 'Synced';
             } else if (state === 'offline') {
-                dotEl.className = 'w-2 h-2 rounded-full bg-red-500 shrink-0';
-                textEl.textContent = 'Offline';
-                textEl.className = 'text-[10px] uppercase tracking-wider font-medium text-red-700';
+                dot.classList.add('bg-rose-500');
+                text.textContent = 'Offline';
+            } else {
+                dot.classList.add('bg-amber-500', 'animate-pulse');
+                text.textContent = 'Syncing';
             }
         }
 
         window.syncCollectionToFirebase = function(items) {
             if (isSyncingFromCloud) return;
             updateSyncStatusUI('syncing');
+            const payload = Array.isArray(items) ? items : [];
             try {
-                const payload = Array.isArray(items) ? items : [];
                 set(collectionDbRef, payload)
                     .then(() => {
                         lastSyncError = '';
-                        updateSyncStatusUI(isFirebaseConnected ? 'synced' : 'offline');
+                        hasLoadedFromCloud = true;
+                        updateSyncStatusUI('synced');
                     })
-                    .catch((err) => {
-                        console.warn('Firebase RTDB write warning:', err);
-                        lastSyncError = err?.code || err?.message || 'Write permission denied';
-                        updateSyncStatusUI('offline');
+                    .catch(async (err) => {
+                        console.warn('Firebase SDK write warning, trying REST fallback:', err);
+                        try {
+                            const res = await fetch(REST_ENDPOINT, {
+                                method: 'PUT',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(payload)
+                            });
+                            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                            lastSyncError = '';
+                            hasLoadedFromCloud = true;
+                            updateSyncStatusUI('synced');
+                        } catch (restErr) {
+                            lastSyncError = err?.code || restErr?.message || 'Write permission denied';
+                            updateSyncStatusUI('offline');
+                        }
                     });
             } catch (err) {
                 console.warn('Firebase RTDB sync error:', err);
@@ -837,20 +856,14 @@
         };
 
         onValue(connectedRef, (snap) => {
-            isFirebaseConnected = Boolean(snap.val());
-            if (!isFirebaseConnected) {
+            isFirebaseConnected = !!snap.val();
+            if (isFirebaseConnected) {
+                if (hasLoadedFromCloud) {
+                    updateSyncStatusUI('synced');
+                }
+            } else if (!hasLoadedFromCloud) {
                 updateSyncStatusUI('offline');
-            } else if (hasLoadedFromCloud && !lastSyncError) {
-                updateSyncStatusUI('synced');
-            } else if (!lastSyncError) {
-                updateSyncStatusUI('syncing');
             }
-        });
-
-        window.addEventListener('offline', () => {
-            isFirebaseConnected = false;
-            lastSyncError = 'No internet connection';
-            updateSyncStatusUI('offline');
         });
 
         function attachRealtimeListener() {
@@ -860,277 +873,95 @@
                 lastSyncError = '';
                 isSyncingFromCloud = true;
                 try {
+                    const localItems = typeof window.getCollectionData === 'function' ? window.getCollectionData() : [];
                     if (val === null || val === undefined) {
-                        if (!hasLoadedFromCloud && Array.isArray(window.collection) && window.collection.length > 0) {
+                        if (localItems.length > 0) {
                             isSyncingFromCloud = false;
-                            window.syncCollectionToFirebase(window.collection);
+                            window.syncCollectionToFirebase(localItems);
                         }
                     } else {
+                        const rawArray = Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
+                        if (rawArray.length === 0 && localItems.length > 0) {
+                            isSyncingFromCloud = false;
+                            window.syncCollectionToFirebase(localItems);
+                        } else if (typeof window.applyRemoteCollection === 'function') {
+                            window.applyRemoteCollection(rawArray);
+                        }
+                    }
+                    hasLoadedFromCloud = true;
+                    updateSyncStatusUI('synced');
+                } finally {
+                    isSyncingFromCloud = false;
+                }
+            }, async (error) => {
+                console.warn('Firebase RTDB listener error, trying REST read:', error);
+                try {
+                    const res = await fetch(REST_ENDPOINT);
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const val = await res.json();
+                    const localItems = typeof window.getCollectionData === 'function' ? window.getCollectionData() : [];
+                    if ((!val || (Array.isArray(val) && val.length === 0)) && localItems.length > 0) {
+                        window.syncCollectionToFirebase(localItems);
+                    } else if (val) {
                         const rawArray = Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
                         if (typeof window.applyRemoteCollection === 'function') {
                             window.applyRemoteCollection(rawArray);
                         }
                     }
+                    lastSyncError = '';
                     hasLoadedFromCloud = true;
-                    updateSyncStatusUI(isFirebaseConnected ? 'synced' : 'offline');
-                } finally {
-                    isSyncingFromCloud = false;
+                    updateSyncStatusUI('synced');
+                } catch (restErr) {
+                    lastSyncError = error?.code || restErr?.message || 'Permission denied';
+                    updateSyncStatusUI('offline');
                 }
-            }, (error) => {
-                console.warn('Firebase RTDB listener error:', error);
-                lastSyncError = error?.code || error?.message || 'Permission denied';
-                updateSyncStatusUI('offline');
             });
         }
 
         // Attach Realtime Database listener immediately so it works with or without Anonymous Auth
         attachRealtimeListener();
 
-        // Also attempt Anonymous Auth in the background if rules require auth != null
+        // Also sign in anonymously in background in case Firebase RTDB Rules check auth != null
         signInAnonymously(firebaseAuth).catch((err) => {
-            console.warn('Anonymous auth note:', err);
+            console.warn('Anonymous sign-in skipped:', err?.code || err);
+        });
+
+        onAuthStateChanged(firebaseAuth, (user) => {
+            if (user && !hasLoadedFromCloud) {
+                attachRealtimeListener();
+            }
         });
     </script>
 
     <script>
-        /* ================= APP ICON & PWA HOME SCREEN SETUP ================= */
-        (function initAppIcons() {
-            try {
-                const size = 512;
-                const canvas = document.createElement('canvas');
-                canvas.width = size;
-                canvas.height = size;
-                const ctx = canvas.getContext('2d');
-
-                // Pure white background so iOS & Android home screen icons render cleanly without black transparency artifacts
-                ctx.fillStyle = '#FFFFFF';
-                ctx.fillRect(0, 0, size, size);
-
-                const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 120 120" fill="none">
-                    <rect width="120" height="120" fill="#FFFFFF"/>
-                    <g transform="translate(0, 2)">
-                        <path d="M51 24V15C51 11.5 54.5 9 60 9C65.5 9 69 11.5 69 15V24H51Z" fill="#0B0B0B"/>
-                        <circle cx="60.5" cy="14.5" r="1.8" fill="#FFFFFF"/>
-                        <path d="M54 11V23" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round"/>
-                        <path d="M66.5 11.5V23" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round"/>
-                        <rect x="47" y="24" width="26" height="17" fill="#0B0B0B"/>
-                        <path d="M50 26V39M53 26V39M56 26V39M68.5 26V39" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round"/>
-                        <rect x="34" y="42" width="52" height="58" rx="6" stroke="#0B0B0B" stroke-width="3.6" fill="#FFFFFF"/>
-                        <rect x="38.5" y="46.5" width="43" height="49" rx="3.5" stroke="#0B0B0B" stroke-width="1.6" fill="none"/>
-                        <rect x="57.5" y="46.5" width="5" height="5.5" fill="#0B0B0B"/>
-                        <path d="M60 52C60 66 57.5 80 48.5 89.5" stroke="#0B0B0B" stroke-width="2" stroke-linecap="round"/>
-                        <path d="M39.5 56.5C46 61 53.5 61.5 60 60.5C66.5 59.5 74 59 80.5 56.5V91C80.5 93.2 78.7 95 76.5 95H43.5C41.3 95 39.5 93.2 39.5 91V56.5Z" fill="#0B0B0B"/>
-                        <path d="M59.6 60.5C58.6 71.5 55.8 81.5 48.5 89.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
-                        <path d="M42.5 59V88.5C42.5 90.2 43.8 91.5 45.5 91.5H50" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/>
-                        <path d="M77.5 60V87" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round"/>
-                        <ellipse cx="60" cy="103" rx="31" ry="1.8" fill="#0B0B0B"/>
-                        <line x1="38" y1="106" x2="82" y2="106" stroke="#0B0B0B" stroke-width="1.3" stroke-linecap="round"/>
-                        <line x1="46" y1="108.5" x2="74" y2="108.5" stroke="#0B0B0B" stroke-width="1.2" stroke-linecap="round"/>
-                    </g>
-                </svg>`;
-
-                const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
-                const blobUrl = URL.createObjectURL(svgBlob);
-                const img = new Image();
-
-                img.onload = function() {
-                    ctx.drawImage(img, 0, 0, size, size);
-                    URL.revokeObjectURL(blobUrl);
-
-                    const pngDataUrl = canvas.toDataURL('image/png');
-                    const appleLink = document.getElementById('apple-touch-icon-link');
-                    const favLink = document.getElementById('favicon-link');
-                    if (appleLink) appleLink.href = pngDataUrl;
-                    if (favLink) favLink.href = pngDataUrl;
-
-                    // Attach dynamic Web App Manifest for Android Chrome & Desktop "Add to Home Screen"
-                    const manifest = {
-                        name: "Yuenying's Scented World",
-                        short_name: "Yuenying Scent",
-                        start_url: ".",
-                        display: "standalone",
-                        background_color: "#FAF7F2",
-                        theme_color: "#FAF7F2",
-                        icons: [
-                            {
-                                src: pngDataUrl,
-                                sizes: "512x512",
-                                type: "image/png",
-                                purpose: "any maskable"
-                            }
-                        ]
-                    };
-                    const manifestBlob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
-                    const manifestLink = document.getElementById('pwa-manifest-link');
-                    if (manifestLink) manifestLink.href = URL.createObjectURL(manifestBlob);
-                };
-
-                img.src = blobUrl;
-            } catch (err) {
-                console.warn('App icon initialization skipped:', err);
-            }
-        })();
-
-        const LOCAL_STORAGE_KEY = 'yuenying_scented_world_collection_v1';
-
-        const MONTH_NAMES = [
-            'January', 'February', 'March', 'April', 'May', 'June',
-            'July', 'August', 'September', 'October', 'November', 'December'
-        ];
-
-        const DEFAULT_COLLECTION = [];
-
-        let collection = [];
-        let activeFilter = 'All';
-        let activeGeneralNotesFilter = 'All';
-        let activeIngredientFilter = '';
-        let searchQuery = '';
-        let sortOption = 'date-desc';
-        let collectionViewMode = 'cards';
-        let compareMode = false;
-        let selectedCompareIds = [];
-        let currentPhotoData = '';
-        let pendingDeleteId = null;
-        let color1Selected = false;
-        let color2Selected = false;
-
+        /* ================= STATE & STORAGE ================= */
+        const STORAGE_KEY = 'yuenying_scented_world_v1';
+        const GENERAL_NOTES_OPTIONS = ['花香調', '清新調', '木質調', '琥珀調'];
         const VOLUME_PRESETS = {
-            Bottle: [10, 15, 50, 60, 100],
-            Decant: [2, 5, 10],
-            Sample: [1.5, 2, 5]
+            Bottle: [15, 30, 50, 75, 100],
+            Decant: [2, 3, 5, 10, 15],
+            Sample: [1, 1.5, 2, 2.5, 5]
         };
 
-        /* ================= NORMALIZATION & STORAGE ================= */
-
-        function splitBilingualString(str) {
-            if (!str) return { zh: '', en: '' };
-            const tokens = String(str)
-                .split(/[,，、;；/|｜]+/)
-                .map(t => t.trim())
-                .filter(Boolean);
-
-            const zhParts = [];
-            const enParts = [];
-            const hasCJK = (text) => /[\u4e00-\u9fff\u3400-\u4dbf]/.test(text);
-
-            tokens.forEach(token => {
-                if (hasCJK(token)) zhParts.push(token);
-                else enParts.push(capitalizeIngredient(token));
-            });
-
-            return { zh: zhParts.join('、'), en: enParts.join(', ') };
-        }
-
-        function capitalizeIngredient(str) {
-            if (!str) return '';
-            const trimmed = String(str).trim();
-            if (!trimmed) return '';
-            return trimmed.replace(/(^|[\s\-\/(\[])([a-zA-Z])/g, (match, sep, char) => sep + char.toUpperCase());
-        }
-
-        function formatIngredientsField(rawStr, lang = 'en') {
-            if (!rawStr) return '';
-            const tokens = tokenizeIngredientList(rawStr).map(t => capitalizeIngredient(t));
-            return tokens.join(lang === 'zh' ? '、' : ', ');
-        }
-
-        function normalizeEntry(item, idx = 0) {
-            let topNotesZh = item.topNotesZh ? String(item.topNotesZh).trim() : '';
-            let topNotesEn = item.topNotesEn ? formatIngredientsField(item.topNotesEn, 'en') : '';
-            if (!topNotesZh && !topNotesEn && item.topNotes) {
-                const split = splitBilingualString(item.topNotes);
-                topNotesZh = split.zh; topNotesEn = split.en;
-            }
-
-            let heartNotesZh = item.heartNotesZh ? String(item.heartNotesZh).trim() : '';
-            let heartNotesEn = item.heartNotesEn ? formatIngredientsField(item.heartNotesEn, 'en') : '';
-            if (!heartNotesZh && !heartNotesEn && item.heartNotes) {
-                const split = splitBilingualString(item.heartNotes);
-                heartNotesZh = split.zh; heartNotesEn = split.en;
-            }
-
-            let baseNotesZh = item.baseNotesZh ? String(item.baseNotesZh).trim() : '';
-            let baseNotesEn = item.baseNotesEn ? formatIngredientsField(item.baseNotesEn, 'en') : '';
-            if (!baseNotesZh && !baseNotesEn && item.baseNotes) {
-                const split = splitBilingualString(item.baseNotes);
-                baseNotesZh = split.zh; baseNotesEn = split.en;
-            }
-
-            const category = ['Bottle', 'Decant', 'Sample'].includes(item.category) ? item.category : 'Bottle';
-            const price = category === 'Sample' ? 0 : (Number(item.price) >= 0 ? Number(item.price) : 0);
-
-            let month = Number(item.month) >= 1 && Number(item.month) <= 12 ? Number(item.month) : 11;
-            let year = Number(item.year) >= 1990 ? Number(item.year) : 2026;
-            let purchaseDate = item.purchaseDate ? String(item.purchaseDate).trim() : '';
-
-            if (purchaseDate && /^\d{4}-\d{2}(-\d{2})?$/.test(purchaseDate)) {
-                const [yPart, mPart] = purchaseDate.split('-');
-                year = Number(yPart);
-                month = Number(mPart);
-                purchaseDate = `${yPart}-${mPart}`;
-            } else {
-                purchaseDate = `${year}-${String(month).padStart(2, '0')}`;
-            }
-
-            return {
-                id: item.id || `perf-${Date.now()}-${idx}`,
-                category,
-                brand: String(item.brand || 'UNKNOWN').trim().toUpperCase(),
-                name: String(item.name || 'Untitled Fragrance').trim(),
-                color: item.color ? String(item.color).trim() : '',
-                volume: Number(item.volume) > 0 ? Number(item.volume) : 50,
-                price,
-                giftedBy: item.giftedBy ? String(item.giftedBy).trim() : '',
-                merchant: item.merchant ? String(item.merchant).trim() : 'Unknown',
-                purchaseDate,
-                month,
-                year,
-                generalNotes: item.generalNotes ? String(item.generalNotes).trim() : '',
-                topNotesZh, topNotesEn,
-                heartNotesZh, heartNotesEn,
-                baseNotesZh, baseNotesEn,
-                remarks: item.remarks ? String(item.remarks).trim() : '',
-                photo: item.photo ? String(item.photo) : '',
-                isEmpty: Boolean(item.isEmpty)
-            };
-        }
-
-        function formatPurchaseDateDisplay(item, shortFormat = false) {
-            if (item.purchaseDate && /^\d{4}-\d{2}(-\d{2})?$/.test(item.purchaseDate)) {
-                const [y, m] = item.purchaseDate.split('-').map(Number);
-                const monthName = MONTH_NAMES[(m || 1) - 1] || 'January';
-                if (shortFormat) {
-                    return `${monthName.slice(0, 3)} '${String(y).slice(-2)}`;
-                }
-                return `${monthName} ${y}`;
-            }
-            const monthName = MONTH_NAMES[(item.month || 1) - 1] || 'January';
-            return shortFormat ? `${monthName.slice(0, 3)} '${String(item.year).slice(-2)}` : `${monthName} ${item.year}`;
-        }
+        let collection = [];
+        let activeCategoryFilter = 'All';
+        let activeNotesFilter = 'All';
+        let activeIngredientFilter = '';
+        let currentSearchQuery = '';
+        let currentSortOrder = 'date-desc';
+        let collectionViewMode = 'cards';
+        let compareMode = false;
+        let selectedForCompare = [];
+        let selectedColors = [];
+        let currentPhotoData = '';
+        let toastTimer = null;
 
         function persistLocalFallback() {
             try {
-                localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(collection));
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(collection));
             } catch (e) {
-                console.warn('Local fallback save skipped:', e);
+                console.warn('Local storage save warning:', e);
             }
-        }
-
-        function loadCollection() {
-            try {
-                const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
-                if (saved !== null) {
-                    const parsed = JSON.parse(saved);
-                    if (Array.isArray(parsed)) {
-                        collection = parsed.map((item, idx) => normalizeEntry(item, idx));
-                        return;
-                    }
-                }
-            } catch (e) {
-                console.warn('Local storage read failed:', e);
-            }
-            collection = DEFAULT_COLLECTION.map((item, idx) => normalizeEntry(item, idx));
-            persistLocalFallback();
         }
 
         function saveCollection() {
@@ -1140,150 +971,245 @@
             }
         }
 
+        function loadCollection() {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) {
+                        collection = parsed.map((item, idx) => normalizeEntry(item, idx));
+                        return;
+                    }
+                }
+            } catch (e) {
+                console.warn('Local storage load warning:', e);
+            }
+            collection = [];
+        }
+
+        window.getCollectionData = function() {
+            if (!Array.isArray(collection) || collection.length === 0) {
+                loadCollection();
+            }
+            return collection;
+        };
+
         window.applyRemoteCollection = function(rawList) {
             collection = rawList.map((item, idx) => normalizeEntry(item, idx));
             persistLocalFallback();
             renderCollection();
         };
 
-        /* ================= CORE APP LOGIC ================= */
-
-        document.addEventListener('DOMContentLoaded', () => {
-            loadCollection();
-            populatePurchaseYearOptions();
-            setDefaultDateSelectors();
-            renderVolumeOptions('Bottle', 50);
-            setupEventListeners();
-            renderCollection();
-            if (window.lucide) lucide.createIcons();
-        });
-
-        function populatePurchaseYearOptions() {
-            const yearSelect = document.getElementById('input-purchase-year');
-            if (!yearSelect || yearSelect.options.length > 0) return;
-            const currentYear = new Date().getFullYear();
-            for (let y = currentYear; y >= 2023; y--) {
-                const opt = document.createElement('option');
-                opt.value = String(y);
-                opt.textContent = String(y);
-                yearSelect.appendChild(opt);
-            }
-        }
-
-        function setPurchaseDateSelectors(ymString) {
-            populatePurchaseYearOptions();
-            const monthSelect = document.getElementById('input-purchase-month');
-            const yearSelect = document.getElementById('input-purchase-year');
-            const hiddenInput = document.getElementById('input-purchase-date');
-            if (!monthSelect || !yearSelect || !hiddenInput) return;
-
-            const [y, m] = ymString.split('-');
-            if (!Array.from(yearSelect.options).some(o => o.value === y)) {
-                const opt = document.createElement('option');
-                opt.value = y;
-                opt.textContent = y;
-                yearSelect.appendChild(opt);
-            }
-            yearSelect.value = y;
-            monthSelect.value = m.padStart(2, '0');
-            hiddenInput.value = `${y}-${m.padStart(2, '0')}`;
-        }
-
-        function syncPurchaseDateFromSelects() {
-            const monthSelect = document.getElementById('input-purchase-month');
-            const yearSelect = document.getElementById('input-purchase-year');
-            const hiddenInput = document.getElementById('input-purchase-date');
-            if (!monthSelect || !yearSelect || !hiddenInput) return;
-            hiddenInput.value = `${yearSelect.value}-${monthSelect.value}`;
-        }
-
-        function setDefaultDateSelectors() {
-            const now = new Date();
-            const yyyy = now.getFullYear();
-            const mm = String(now.getMonth() + 1).padStart(2, '0');
-            setPurchaseDateSelectors(`${yyyy}-${mm}`);
-        }
-
-        function setupEventListeners() {
-            const searchInput = document.getElementById('search-input');
-            const clearBtn = document.getElementById('clear-search-btn');
-            const sortSelect = document.getElementById('sort-select');
-
-            if (searchInput) {
-                searchInput.addEventListener('input', (e) => {
-                    searchQuery = e.target.value.trim().toLowerCase();
-                    if (clearBtn) clearBtn.classList.toggle('hidden', searchQuery.length === 0);
-                    renderCollection();
-                });
-            }
-
-            if (sortSelect) {
-                sortSelect.addEventListener('change', (e) => {
-                    sortOption = e.target.value;
-                    renderCollection();
-                });
-            }
-        }
-
-        function clearSearch() {
-            const searchInput = document.getElementById('search-input');
-            if (searchInput) searchInput.value = '';
-            searchQuery = '';
-            const clearBtn = document.getElementById('clear-search-btn');
-            if (clearBtn) clearBtn.classList.add('hidden');
-            renderCollection();
-        }
-
-        function resetFilters() {
-            clearSearch();
-            setFilter('All');
-            setGeneralNotesFilter('All');
-            clearIngredientFilter();
+        /* ================= TEXT & INGREDIENT HELPERS ================= */
+        function capitalizeIngredient(str) {
+            if (!str) return '';
+            return String(str)
+                .trim()
+                .split(/\s+/)
+                .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+                .join(' ');
         }
 
         function tokenizeIngredientList(str) {
             if (!str) return [];
             return String(str)
                 .replace(/\s+(?:and|&)\s+/gi, ', ')
-                .split(/[,，、;；/|｜]+/)
-                .map(s => capitalizeIngredient(s.trim()))
+                .split(/[,，、;；\n]+/)
+                .map(s => capitalizeIngredient(s))
                 .filter(Boolean);
         }
 
-        function filterByIngredient(ingredient) {
-            if (!ingredient) return;
-            activeIngredientFilter = ingredient.trim();
-            closeDetailModal();
-
-            const collectionView = document.getElementById('view-collection');
-            if (collectionView.classList.contains('hidden')) {
-                switchView('collection');
-            } else {
-                renderCollection();
+        function normalizeNotesField(val) {
+            if (!val) return { zh: '', en: '' };
+            if (typeof val === 'object') {
+                return {
+                    zh: tokenizeIngredientList(val.zh || '').join('、'),
+                    en: tokenizeIngredientList(val.en || '').join(', ')
+                };
             }
-
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-            showToast(`Showing perfumes matching "${activeIngredientFilter}"`);
+            const str = String(val).trim();
+            if (/[\u4e00-\u9fff]/.test(str)) {
+                return { zh: tokenizeIngredientList(str).join('、'), en: '' };
+            }
+            return { zh: '', en: tokenizeIngredientList(str).join(', ') };
         }
 
-        function getIngredientMatchTerms(str) {
-            if (!str) return [];
-            const cleaned = String(str).toLowerCase().trim();
-            if (!cleaned) return [];
-            const stopWords = new Set(['and', 'or', 'of', 'the', 'a', 'an', 'in', 'with', 'absolute', 'oil', 'extract', 'essence', 'accord', 'leaf', 'leaves', 'flower', 'blossom', 'wood', 'root', 'seed', 'peel', 'zest', 'water', 'milk', 'bean', 'beans', 'note', 'notes']);
-            const words = cleaned.split(/[\s\-\/(),，、]+/).filter(w => w.length >= 3 && !stopWords.has(w));
-            return Array.from(new Set([cleaned, ...words]));
+        function normalizeEntry(item, idx = 0) {
+            const safeVolume = parseFloat(item.volume) || 50;
+            const safePrice = parseFloat(item.price) || 0;
+            const colors = Array.isArray(item.colors)
+                ? item.colors.filter(Boolean).slice(0, 2)
+                : (item.color ? [item.color] : []);
+
+            return {
+                id: item.id || `scent_${Date.now()}_${idx}`,
+                category: ['Bottle', 'Decant', 'Sample'].includes(item.category) ? item.category : 'Bottle',
+                brand: String(item.brand || '').trim().toUpperCase(),
+                name: String(item.name || '').trim(),
+                volume: safeVolume,
+                price: safePrice,
+                giftedBy: String(item.giftedBy || '').trim(),
+                merchant: String(item.merchant || '').trim(),
+                purchaseDate: String(item.purchaseDate || '').trim(),
+                photo: String(item.photo || '').trim(),
+                generalNotes: String(item.generalNotes || '').trim(),
+                topNotes: normalizeNotesField(item.topNotes),
+                heartNotes: normalizeNotesField(item.heartNotes),
+                baseNotes: normalizeNotesField(item.baseNotes),
+                remarks: String(item.remarks || '').trim(),
+                colors: colors,
+                isEmpty: Boolean(item.isEmpty),
+                createdAt: item.createdAt || Date.now()
+            };
         }
 
-        function ingredientsShareCoreWord(ingA, ingB) {
-            const a = String(ingA || '').toLowerCase().trim();
-            const b = String(ingB || '').toLowerCase().trim();
+        function getUnitPrice(item) {
+            const vol = parseFloat(item.volume) || 0;
+            const price = parseFloat(item.price) || 0;
+            return vol > 0 ? price / vol : 0;
+        }
+
+        function formatPurchaseDateDisplay(dateStr) {
+            if (!dateStr) return '—';
+            const parts = dateStr.split('-');
+            if (parts.length < 2) return dateStr;
+            const year = parts[0];
+            const monthNames = [
+                'January', 'February', 'March', 'April', 'May', 'June',
+                'July', 'August', 'September', 'October', 'November', 'December'
+            ];
+            const mIdx = parseInt(parts[1], 10) - 1;
+            const monthLabel = monthNames[mIdx] || parts[1];
+            return `${monthLabel} ${year}`;
+        }
+
+        function getIngredientCoreTokens(ingredient) {
+            const stopWords = new Set(['and', 'of', 'the', 'oil', 'absolute', 'extract', 'accord', 'leaf', 'leaves', 'wood', 'woods', 'blossom', 'flower', 'flowers', 'seed', 'seeds', 'root', 'bark', 'resin', 'zest', 'peel', 'note', 'notes']);
+            return String(ingredient || '')
+                .toLowerCase()
+                .replace(/[^a-z0-9\u4e00-\u9fff\s]/g, ' ')
+                .split(/\s+/)
+                .filter(w => w.length >= 2 && !stopWords.has(w));
+        }
+
+        function ingredientsMatch(ingA, ingB) {
+            const a = String(ingA || '').trim().toLowerCase();
+            const b = String(ingB || '').trim().toLowerCase();
             if (!a || !b) return false;
             if (a === b || a.includes(b) || b.includes(a)) return true;
 
-            const termsA = getIngredientMatchTerms(a).filter(t => t !== a);
-            const termsB = getIngredientMatchTerms(b).filter(t => t !== b);
-            return termsA.some(word => termsB.includes(word));
+            const tokensA = getIngredientCoreTokens(a);
+            const tokensB = getIngredientCoreTokens(b);
+            return tokensA.some(t => tokensB.includes(t));
+        }
+
+        function getAllEntryIngredients(item) {
+            const raw = [
+                ...(item.topNotes?.zh ? tokenizeIngredientList(item.topNotes.zh) : []),
+                ...(item.topNotes?.en ? tokenizeIngredientList(item.topNotes.en) : []),
+                ...(item.heartNotes?.zh ? tokenizeIngredientList(item.heartNotes.zh) : []),
+                ...(item.heartNotes?.en ? tokenizeIngredientList(item.heartNotes.en) : []),
+                ...(item.baseNotes?.zh ? tokenizeIngredientList(item.baseNotes.zh) : []),
+                ...(item.baseNotes?.en ? tokenizeIngredientList(item.baseNotes.en) : [])
+            ];
+            return Array.from(new Set(raw));
+        }
+
+        /* ================= ICON & APP MANIFEST GENERATION ================= */
+        function initializeDynamicAppIcons() {
+            try {
+                const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 120 120">
+                    <rect width="120" height="120" rx="26" fill="#FAF7F2"/>
+                    <path d="M51 24V15C51 11.5 54.5 9 60 9C65.5 9 69 11.5 69 15V24H51Z" fill="#2C221E"/>
+                    <circle cx="60.5" cy="14.5" r="1.8" fill="#FAF7F2"/>
+                    <rect x="47" y="24" width="26" height="17" fill="#2C221E"/>
+                    <rect x="34" y="42" width="52" height="58" rx="6" stroke="#2C221E" stroke-width="3.6" fill="#FFFFFF"/>
+                    <path d="M39.5 56.5C46 61 53.5 61.5 60 60.5C66.5 59.5 74 59 80.5 56.5V91C80.5 93.2 78.7 95 76.5 95H43.5C41.3 95 39.5 93.2 39.5 91V56.5Z" fill="#2C221E"/>
+                    <ellipse cx="60" cy="103" rx="31" ry="1.8" fill="#2C221E"/>
+                </svg>`;
+
+                const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml' });
+                const url = URL.createObjectURL(svgBlob);
+                const img = new Image();
+                img.onload = function() {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 180;
+                    canvas.height = 180;
+                    const ctx = canvas.getContext('2d');
+                    if (ctx) {
+                        ctx.drawImage(img, 0, 0, 180, 180);
+                        const pngUrl = canvas.toDataURL('image/png');
+                        const appleLink = document.getElementById('apple-touch-icon-link');
+                        const favLink = document.getElementById('favicon-link');
+                        if (appleLink) appleLink.href = pngUrl;
+                        if (favLink) favLink.href = pngUrl;
+
+                        const manifest = {
+                            name: "Yuenying's Scented World",
+                            short_name: "Yuenying Scent",
+                            start_url: ".",
+                            display: "standalone",
+                            background_color: "#FAF7F2",
+                            theme_color: "#FAF7F2",
+                            icons: [{ src: pngUrl, sizes: "180x180", type: "image/png" }]
+                        };
+                        const manifestBlob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
+                        const manifestLink = document.getElementById('pwa-manifest-link');
+                        if (manifestLink) manifestLink.href = URL.createObjectURL(manifestBlob);
+                    }
+                    URL.revokeObjectURL(url);
+                };
+                img.src = url;
+            } catch (e) {
+                console.warn('Icon generation skipped:', e);
+            }
+        }
+
+        /* ================= NAVIGATION & VIEWS ================= */
+        function switchView(viewName, editEntry = null) {
+            const viewCollection = document.getElementById('view-collection');
+            const viewNew = document.getElementById('view-new');
+            const navCollection = document.getElementById('nav-collection');
+            const navNew = document.getElementById('nav-new');
+
+            if (viewName === 'collection') {
+                viewCollection.classList.remove('hidden');
+                viewNew.classList.add('hidden');
+                navCollection.className = 'flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-full text-xs uppercase tracking-[0.12em] font-medium transition-all duration-200 bg-charcoal text-white shadow-xs cursor-pointer';
+                navNew.className = 'flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-full text-xs uppercase tracking-[0.12em] font-medium transition-all duration-200 text-graphite active:text-charcoal cursor-pointer';
+                renderCollection();
+            } else {
+                exitCompareMode();
+                viewCollection.classList.add('hidden');
+                viewNew.classList.remove('hidden');
+                navNew.className = 'flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-full text-xs uppercase tracking-[0.12em] font-medium transition-all duration-200 bg-charcoal text-white shadow-xs cursor-pointer';
+                navCollection.className = 'flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-full text-xs uppercase tracking-[0.12em] font-medium transition-all duration-200 text-graphite active:text-charcoal cursor-pointer';
+
+                if (editEntry) {
+                    populateFormForEdit(editEntry);
+                } else {
+                    resetFormToNew();
+                }
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+            if (window.lucide) lucide.createIcons();
+        }
+
+        /* ================= COLLECTION RENDERING & FILTERING ================= */
+        function toggleCategoryFromStat(category) {
+            activeCategoryFilter = activeCategoryFilter === category ? 'All' : category;
+            renderCollection();
+        }
+
+        function setGeneralNotesFilter(noteCategory) {
+            activeNotesFilter = noteCategory;
+            renderCollection();
+        }
+
+        function setIngredientFilter(ingredient) {
+            activeIngredientFilter = ingredient;
+            closeDetailModal();
+            switchView('collection');
         }
 
         function clearIngredientFilter() {
@@ -1291,83 +1217,266 @@
             renderCollection();
         }
 
-        function switchView(viewName, isEditing = false) {
-            const collectionView = document.getElementById('view-collection');
-            const newView = document.getElementById('view-new');
-            const navCollection = document.getElementById('nav-collection');
-            const navNew = document.getElementById('nav-new');
-
-            if (viewName === 'collection') {
-                collectionView.classList.remove('hidden');
-                newView.classList.add('hidden');
-                navCollection.className = 'flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-full text-xs uppercase tracking-[0.12em] font-medium bg-charcoal text-white shadow-xs cursor-pointer';
-                navNew.className = 'flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-full text-xs uppercase tracking-[0.12em] font-medium text-graphite active:text-charcoal cursor-pointer';
-                renderCollection();
-            } else {
-                if (compareMode) exitCompareMode();
-                collectionView.classList.add('hidden');
-                newView.classList.remove('hidden');
-                navNew.className = 'flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-full text-xs uppercase tracking-[0.12em] font-medium bg-charcoal text-white shadow-xs cursor-pointer';
-                navCollection.className = 'flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-full text-xs uppercase tracking-[0.12em] font-medium text-graphite active:text-charcoal cursor-pointer';
-
-                if (!isEditing) resetForm();
-            }
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
-
-        function setFilter(category) {
-            activeFilter = category;
-            ['Bottle', 'Decant', 'Sample'].forEach(cat => {
-                const statBtn = document.getElementById(`stat-btn-${cat}`);
-                if (!statBtn) return;
-                if (activeFilter === cat) {
-                    statBtn.classList.add('bg-champagneLight/60');
-                } else {
-                    statBtn.classList.remove('bg-champagneLight/60');
-                }
-            });
+        function clearSearch() {
+            const input = document.getElementById('search-input');
+            if (input) input.value = '';
+            currentSearchQuery = '';
             renderCollection();
         }
 
-        function toggleCategoryFromStat(category) {
-            const nextCategory = activeFilter === category ? 'All' : category;
-            setFilter(nextCategory);
-        }
-
-        function setGeneralNotesFilter(noteCategory) {
-            activeGeneralNotesFilter = noteCategory;
+        function resetFilters() {
+            activeCategoryFilter = 'All';
+            activeNotesFilter = 'All';
+            activeIngredientFilter = '';
+            currentSearchQuery = '';
+            const input = document.getElementById('search-input');
+            if (input) input.value = '';
             renderCollection();
         }
 
         function toggleCollectionViewMode() {
             collectionViewMode = collectionViewMode === 'cards' ? 'all-info' : 'cards';
-            const iconEl = document.getElementById('view-mode-icon');
-            const labelEl = document.getElementById('view-mode-label');
-            if (iconEl) iconEl.setAttribute('data-lucide', collectionViewMode === 'cards' ? 'list' : 'layout-grid');
-            if (labelEl) labelEl.textContent = collectionViewMode === 'cards' ? 'All Info' : 'Cards';
+            const icon = document.getElementById('view-mode-icon');
+            const label = document.getElementById('view-mode-label');
+            if (label) label.textContent = collectionViewMode === 'cards' ? 'All Info' : 'Cards';
+            if (icon) icon.setAttribute('data-lucide', collectionViewMode === 'cards' ? 'list' : 'layout-grid');
             renderCollection();
+            if (window.lucide) lucide.createIcons();
         }
 
-        /* ================= COMPARE SYSTEM FUNCTIONS ================= */
+        function renderColorDotsHTML(colors) {
+            if (!Array.isArray(colors) || colors.length === 0) return '';
+            return `<span class="inline-flex items-center -space-x-1 shrink-0">` +
+                colors.map(c => `<span class="w-2.5 h-2.5 rounded-full border border-white shadow-2xs" style="background-color:${c}"></span>`).join('') +
+                `</span>`;
+        }
 
-        function toggleCompareMode() {
-            if (collection.length < 2) {
-                showToast('Add at least 2 perfumes to compare');
+        function renderBottleImageHTML(item, sizeClass = 'h-28') {
+            if (item.photo) {
+                return `<img src="${escapeHTML(item.photo)}" alt="${escapeHTML(item.name)}" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" class="${sizeClass} max-w-full object-contain object-center mx-auto">
+                <div class="hidden flex-col items-center justify-center text-graphite/35">
+                    <svg class="w-8 h-8 stroke-1" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="6" y="8" width="12" height="13" rx="2"/><path d="M9 8V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/><path d="M10 2h4"/></svg>
+                </div>`;
+            }
+            return `<div class="flex flex-col items-center justify-center text-graphite/35">
+                <svg class="w-8 h-8 stroke-1" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="6" y="8" width="12" height="13" rx="2"/><path d="M9 8V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/><path d="M10 2h4"/></svg>
+            </div>`;
+        }
+
+        function renderCollection() {
+            const totalCount = collection.length;
+            const bottleCount = collection.filter(i => i.category === 'Bottle').length;
+            const decantCount = collection.filter(i => i.category === 'Decant').length;
+            const sampleCount = collection.filter(i => i.category === 'Sample').length;
+
+            const resultsCounter = document.getElementById('results-counter');
+            const navBadge = document.getElementById('nav-count-badge');
+            const statBottle = document.getElementById('stat-bottle-count');
+            const statDecant = document.getElementById('stat-decant-count');
+            const statSample = document.getElementById('stat-sample-count');
+
+            if (resultsCounter) resultsCounter.textContent = `Total: ${totalCount} ${totalCount === 1 ? 'Item' : 'Items'}`;
+            if (navBadge) navBadge.textContent = String(totalCount);
+            if (statBottle) statBottle.textContent = String(bottleCount);
+            if (statDecant) statDecant.textContent = String(decantCount);
+            if (statSample) statSample.textContent = String(sampleCount);
+
+            // Highlight active category stat button
+            ['Bottle', 'Decant', 'Sample'].forEach(cat => {
+                const btn = document.getElementById(`stat-btn-${cat}`);
+                if (!btn) return;
+                if (activeCategoryFilter === cat) {
+                    btn.classList.add('bg-champagneLight/70');
+                } else {
+                    btn.classList.remove('bg-champagneLight/70');
+                }
+            });
+
+            // Clear search button visibility
+            const clearSearchBtn = document.getElementById('clear-search-btn');
+            if (clearSearchBtn) {
+                clearSearchBtn.classList.toggle('hidden', !currentSearchQuery);
+            }
+
+            // Render General Notes Filter Pills
+            const notesPillsContainer = document.getElementById('notes-filter-pills');
+            if (notesPillsContainer) {
+                const pills = ['All', ...GENERAL_NOTES_OPTIONS];
+                notesPillsContainer.innerHTML = pills.map(note => {
+                    const isActive = activeNotesFilter === note;
+                    const count = note === 'All'
+                        ? null
+                        : collection.filter(item => item.generalNotes === note).length;
+                    const labelText = note === 'All' ? 'All' : `${note} (${count})`;
+                    return `<button type="button" onclick="setGeneralNotesFilter('${note}')" class="shrink-0 h-8 px-3.5 rounded-full text-[11px] font-medium border transition cursor-pointer ${
+                        isActive
+                            ? 'bg-charcoal text-white border-charcoal'
+                            : 'bg-white text-graphite border-hairline active:bg-ivory'
+                    }">${labelText}</button>`;
+                }).join('');
+            }
+
+            // Filter collection
+            const q = currentSearchQuery.trim().toLowerCase();
+            let filtered = collection.filter(item => {
+                if (activeCategoryFilter !== 'All' && item.category !== activeCategoryFilter) return false;
+                if (activeNotesFilter !== 'All' && item.generalNotes !== activeNotesFilter) return false;
+                if (activeIngredientFilter) {
+                    const allIngs = getAllEntryIngredients(item);
+                    const matched = allIngs.some(ing => ingredientsMatch(ing, activeIngredientFilter));
+                    if (!matched) return false;
+                }
+                if (q) {
+                    const haystack = [
+                        item.brand,
+                        item.name,
+                        item.merchant,
+                        item.giftedBy,
+                        item.generalNotes,
+                        item.remarks,
+                        ...getAllEntryIngredients(item)
+                    ].join(' ').toLowerCase();
+                    if (!haystack.includes(q)) return false;
+                }
+                return true;
+            });
+
+            // Active Ingredient Banner
+            const ingBar = document.getElementById('active-ingredient-bar');
+            const ingName = document.getElementById('active-ingredient-name');
+            const ingCount = document.getElementById('active-ingredient-count');
+            if (ingBar && ingName && ingCount) {
+                if (activeIngredientFilter) {
+                    ingBar.classList.remove('hidden');
+                    ingBar.classList.add('flex');
+                    ingName.textContent = activeIngredientFilter;
+                    ingCount.textContent = `${filtered.length} ${filtered.length === 1 ? 'Item' : 'Items'}`;
+                } else {
+                    ingBar.classList.add('hidden');
+                    ingBar.classList.remove('flex');
+                }
+            }
+
+            // Sort filtered list
+            filtered.sort((a, b) => {
+                if (currentSortOrder === 'date-asc') {
+                    return (a.purchaseDate || '').localeCompare(b.purchaseDate || '') || (a.createdAt - b.createdAt);
+                }
+                if (currentSortOrder === 'price-ml-asc') {
+                    return getUnitPrice(a) - getUnitPrice(b);
+                }
+                if (currentSortOrder === 'price-ml-desc') {
+                    return getUnitPrice(b) - getUnitPrice(a);
+                }
+                return (b.purchaseDate || '').localeCompare(a.purchaseDate || '') || (b.createdAt - a.createdAt);
+            });
+
+            const grid = document.getElementById('perfume-grid');
+            const emptyState = document.getElementById('empty-state');
+            const compareBottomBar = document.getElementById('compare-bottom-bar');
+
+            if (!grid || !emptyState) return;
+
+            if (filtered.length === 0) {
+                grid.innerHTML = '';
+                emptyState.classList.remove('hidden');
+                if (compareBottomBar) compareBottomBar.classList.add('hidden');
                 return;
             }
-            compareMode = !compareMode;
-            if (!compareMode) {
-                selectedCompareIds = [];
+
+            emptyState.classList.add('hidden');
+            if (compareBottomBar) {
+                compareBottomBar.classList.toggle('hidden', collection.length < 2);
             }
-            updateCompareUI();
-            renderCollection();
+
+            if (collectionViewMode === 'all-info') {
+                grid.className = 'grid grid-cols-1 gap-2.5 pt-1';
+                grid.innerHTML = filtered.map(item => renderAllInfoCardHTML(item)).join('');
+            } else {
+                grid.className = 'grid grid-cols-2 gap-3 pt-1';
+                grid.innerHTML = filtered.map(item => renderGridCardHTML(item)).join('');
+            }
+
+            if (window.lucide) lucide.createIcons();
         }
 
-        function exitCompareMode() {
-            compareMode = false;
-            selectedCompareIds = [];
-            updateCompareUI();
-            renderCollection();
+        function renderGridCardHTML(item) {
+            const unitPrice = getUnitPrice(item).toFixed(2);
+            const isSelected = selectedForCompare.includes(item.id);
+            const dimmedClass = item.isEmpty ? 'opacity-50 grayscale-[35%]' : '';
+            const selectedBorder = isSelected ? 'border-champagne ring-2 ring-champagne/40' : 'border-hairline';
+
+            return `<article onclick="handleCardClick('${item.id}')" class="perfume-card bg-white rounded-2xl border ${selectedBorder} overflow-hidden shadow-[0_2px_10px_rgba(44,34,30,0.02)] flex flex-col cursor-pointer relative ${dimmedClass}">
+                ${compareMode ? `
+                    <div class="absolute top-2.5 right-2.5 z-10 w-6 h-6 rounded-full border flex items-center justify-center ${isSelected ? 'bg-champagne border-champagne text-white' : 'bg-white/90 border-hairline text-transparent'}">
+                        <i data-lucide="check" class="w-3.5 h-3.5"></i>
+                    </div>
+                ` : ''}
+                <div class="bg-[#FFFFFF] h-32 p-3 flex items-center justify-center relative border-b border-hairline/60">
+                    <span class="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-alabaster/95 border border-hairline text-[8px] uppercase tracking-wider font-semibold text-graphite">
+                        ${escapeHTML(item.category)}
+                    </span>
+                    ${item.isEmpty ? `<span class="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-charcoal/85 text-white text-[8px] uppercase tracking-wider font-medium">Empty</span>` : ''}
+                    ${renderBottleImageHTML(item, 'h-24')}
+                </div>
+                <div class="p-3 flex-1 flex flex-col justify-between space-y-2">
+                    <div>
+                        <div class="flex items-center justify-between gap-1">
+                            <p class="text-[9px] uppercase tracking-[0.16em] font-semibold text-champagne truncate">${escapeHTML(item.brand)}</p>
+                            ${renderColorDotsHTML(item.colors)}
+                        </div>
+                        <h3 class="editorial-title text-[16px] font-medium text-charcoal leading-snug line-clamp-2 mt-0.5">${escapeHTML(item.name)}</h3>
+                    </div>
+                    <div class="pt-2 border-t border-hairline/60 flex items-center justify-between text-[10px]">
+                        <span class="text-graphite font-medium">${item.volume} mL</span>
+                        <span class="font-semibold text-charcoal">$${unitPrice}/mL</span>
+                    </div>
+                </div>
+            </article>`;
+        }
+
+        function renderAllInfoCardHTML(item) {
+            const unitPrice = getUnitPrice(item).toFixed(2);
+            const isSelected = selectedForCompare.includes(item.id);
+            const dimmedClass = item.isEmpty ? 'opacity-55 grayscale-[35%]' : '';
+            const selectedBorder = isSelected ? 'border-champagne ring-2 ring-champagne/40' : 'border-hairline';
+            const topStr = [item.topNotes?.zh, item.topNotes?.en].filter(Boolean).join(' · ');
+            const heartStr = [item.heartNotes?.zh, item.heartNotes?.en].filter(Boolean).join(' · ');
+            const baseStr = [item.baseNotes?.zh, item.baseNotes?.en].filter(Boolean).join(' · ');
+
+            return `<article onclick="handleCardClick('${item.id}')" class="perfume-card bg-white rounded-2xl border ${selectedBorder} p-3 shadow-[0_2px_10px_rgba(44,34,30,0.02)] flex gap-3 cursor-pointer relative ${dimmedClass}">
+                ${compareMode ? `
+                    <div class="absolute top-2.5 right-2.5 z-10 w-6 h-6 rounded-full border flex items-center justify-center ${isSelected ? 'bg-champagne border-champagne text-white' : 'bg-white border-hairline text-transparent'}">
+                        <i data-lucide="check" class="w-3.5 h-3.5"></i>
+                    </div>
+                ` : ''}
+                <div class="w-20 h-24 rounded-xl bg-[#FFFFFF] border border-hairline/70 p-2 flex items-center justify-center shrink-0">
+                    ${renderBottleImageHTML(item, 'h-20')}
+                </div>
+                <div class="flex-1 min-w-0 space-y-1">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="px-2 py-0.5 rounded-full bg-alabaster border border-hairline text-[8px] uppercase tracking-wider font-semibold text-graphite">${escapeHTML(item.category)}</span>
+                        ${item.generalNotes ? `<span class="px-2 py-0.5 rounded-full bg-champagneLight/60 text-[9px] font-medium text-charcoal">${escapeHTML(item.generalNotes)}</span>` : ''}
+                        ${item.isEmpty ? `<span class="px-2 py-0.5 rounded-full bg-charcoal text-white text-[8px] uppercase tracking-wider font-medium">Empty</span>` : ''}
+                        ${renderColorDotsHTML(item.colors)}
+                    </div>
+                    <div>
+                        <span class="text-[9px] uppercase tracking-[0.16em] font-semibold text-champagne block truncate">${escapeHTML(item.brand)}</span>
+                        <h3 class="editorial-title text-base font-medium text-charcoal leading-tight truncate">${escapeHTML(item.name)}</h3>
+                    </div>
+                    <div class="text-[10px] text-graphite flex flex-wrap gap-x-2.5 gap-y-0.5">
+                        <span>${item.volume} mL · $${Number(item.price).toFixed(0)} ($${unitPrice}/mL)</span>
+                        <span>${formatPurchaseDateDisplay(item.purchaseDate)}</span>
+                    </div>
+                    ${(topStr || heartStr || baseStr) ? `
+                        <div class="pt-1 border-t border-hairline/50 text-[10px] text-graphite/85 space-y-0.5">
+                            ${topStr ? `<p class="truncate"><strong class="text-charcoal font-medium">前/Top:</strong> ${escapeHTML(topStr)}</p>` : ''}
+                            ${heartStr ? `<p class="truncate"><strong class="text-charcoal font-medium">中/Heart:</strong> ${escapeHTML(heartStr)}</p>` : ''}
+                            ${baseStr ? `<p class="truncate"><strong class="text-charcoal font-medium">後/Base:</strong> ${escapeHTML(baseStr)}</p>` : ''}
+                        </div>
+                    ` : ''}
+                </div>
+            </article>`;
         }
 
         function handleCardClick(id) {
@@ -1378,61 +1487,75 @@
             }
         }
 
-        function toggleCompareSelection(id) {
-            const idx = selectedCompareIds.indexOf(id);
-            if (idx !== -1) {
-                selectedCompareIds.splice(idx, 1);
+        /* ================= COMPARE SYSTEM ================= */
+        function toggleCompareMode() {
+            if (compareMode) {
+                exitCompareMode();
             } else {
-                if (selectedCompareIds.length >= 4) {
-                    showToast('You can compare up to 4 perfumes at once');
+                compareMode = true;
+                selectedForCompare = [];
+                updateCompareUI();
+                renderCollection();
+            }
+        }
+
+        function exitCompareMode() {
+            compareMode = false;
+            selectedForCompare = [];
+            updateCompareUI();
+            renderCollection();
+        }
+
+        function toggleCompareSelection(id) {
+            const idx = selectedForCompare.indexOf(id);
+            if (idx >= 0) {
+                selectedForCompare.splice(idx, 1);
+            } else {
+                if (selectedForCompare.length >= 4) {
+                    showToast('Select up to 4 perfumes to compare');
                     return;
                 }
-                selectedCompareIds.push(id);
+                selectedForCompare.push(id);
             }
             updateCompareUI();
             renderCollection();
         }
 
         function updateCompareUI() {
-            const selectionBar = document.getElementById('compare-selection-bar');
+            const bar = document.getElementById('compare-selection-bar');
             const countText = document.getElementById('compare-selected-count');
             const openBtn = document.getElementById('open-compare-modal-btn');
-            const modeBtn = document.getElementById('compare-mode-btn');
             const modeBtnText = document.getElementById('compare-mode-btn-text');
 
+            if (modeBtnText) {
+                modeBtnText.textContent = compareMode ? 'Exit Compare Mode' : 'Compare Perfumes';
+            }
+            if (!bar || !countText || !openBtn) return;
+
             if (compareMode) {
-                if (selectionBar) {
-                    selectionBar.classList.remove('hidden');
-                    selectionBar.classList.add('flex');
-                }
-                if (countText) countText.textContent = `${selectedCompareIds.length} Selected`;
-                if (openBtn) openBtn.disabled = selectedCompareIds.length < 2;
-                if (modeBtnText) modeBtnText.textContent = 'Exit Compare Mode';
-                if (modeBtn) modeBtn.classList.add('border-champagne', 'bg-champagneLight/40');
+                bar.classList.remove('hidden');
+                bar.classList.add('flex');
+                countText.textContent = `${selectedForCompare.length} Selected`;
+                openBtn.disabled = selectedForCompare.length < 2;
             } else {
-                if (selectionBar) {
-                    selectionBar.classList.add('hidden');
-                    selectionBar.classList.remove('flex');
-                }
-                if (modeBtnText) modeBtnText.textContent = 'Compare Perfumes';
-                if (modeBtn) modeBtn.classList.remove('border-champagne', 'bg-champagneLight/40');
+                bar.classList.add('hidden');
+                bar.classList.remove('flex');
             }
         }
 
         function clearCompareSelection() {
-            selectedCompareIds = [];
+            selectedForCompare = [];
             closeCompareModal();
             updateCompareUI();
             renderCollection();
         }
 
         function openCompareModal() {
-            const items = selectedCompareIds
-                .map(id => collection.find(p => p.id === id))
+            const items = selectedForCompare
+                .map(id => collection.find(i => i.id === id))
                 .filter(Boolean);
-
             if (items.length < 2) {
-                showToast('Select at least 2 perfumes to compare');
+                showToast('Select at least 2 perfumes');
                 return;
             }
 
@@ -1446,8 +1569,10 @@
         function closeCompareModal(event) {
             if (event && event.target !== event.currentTarget) return;
             const modal = document.getElementById('compare-modal');
-            modal.classList.add('hidden');
-            modal.classList.remove('flex');
+            if (modal) {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }
         }
 
         function renderComparisonTable(items) {
@@ -1455,640 +1580,125 @@
             const sharedBox = document.getElementById('compare-shared-notes-box');
             const sharedList = document.getElementById('compare-shared-notes-list');
 
-            // Compute unit prices to highlight best value
-            const unitPrices = items.map(i => (i.volume > 0 ? i.price / i.volume : 0));
-            const positiveUnitPrices = unitPrices.filter(p => p > 0);
-            const lowestUnitPrice = positiveUnitPrices.length > 0 ? Math.min(...positiveUnitPrices) : null;
-
-            // Gather all ingredients per perfume and match by full phrase OR shared core word (e.g. "Indian Jasmine" & "Brazil Jasmine" -> "Jasmine")
-            const itemTokenLists = items.map(item => [
-                ...tokenizeIngredientList(item.topNotesZh),
-                ...tokenizeIngredientList(item.topNotesEn),
-                ...tokenizeIngredientList(item.heartNotesZh),
-                ...tokenizeIngredientList(item.heartNotesEn),
-                ...tokenizeIngredientList(item.baseNotesZh),
-                ...tokenizeIngredientList(item.baseNotesEn)
-            ]);
-
-            const stopWords = new Set(['and', 'or', 'of', 'the', 'a', 'an', 'in', 'with', 'absolute', 'oil', 'extract', 'essence', 'accord', 'leaf', 'leaves', 'flower', 'blossom', 'wood', 'root', 'seed', 'peel', 'zest', 'water', 'milk', 'bean', 'beans', 'note', 'notes']);
-            const conceptPerfumeCount = new Map();
-            const conceptDisplayLabel = new Map();
-
-            itemTokenLists.forEach(tokens => {
-                const conceptsInPerfume = new Set();
-                tokens.forEach(tok => {
-                    const lowerTok = tok.toLowerCase().trim();
-                    const words = lowerTok.split(/[\s\-\/(),，、]+/).filter(w => w.length >= 3 && !stopWords.has(w));
-                    const keys = words.length > 0 ? words : [lowerTok];
-                    keys.forEach(k => {
-                        conceptsInPerfume.add(k);
-                        if (!conceptDisplayLabel.has(k)) {
-                            conceptDisplayLabel.set(k, capitalizeIngredient(k));
-                        }
-                    });
-                });
-                conceptsInPerfume.forEach(k => {
-                    conceptPerfumeCount.set(k, (conceptPerfumeCount.get(k) || 0) + 1);
-                });
-            });
-
-            const sharedConcepts = Array.from(conceptPerfumeCount.entries())
-                .filter(([, count]) => count >= 2)
-                .map(([key]) => key);
-
-            const isTokenShared = (token) => {
-                const lowerTok = token.toLowerCase().trim();
-                const words = lowerTok.split(/[\s\-\/(),，、]+/).filter(w => w.length >= 3 && !stopWords.has(w));
-                const keys = words.length > 0 ? words : [lowerTok];
-                return keys.some(k => sharedConcepts.includes(k));
-            };
-
-            if (sharedConcepts.length > 0) {
-                sharedList.innerHTML = sharedConcepts
-                    .map(k => `<span class="px-2.5 py-0.5 rounded-full bg-white border border-champagne/50 text-[11px] font-medium text-charcoal">${escapeHTML(conceptDisplayLabel.get(k))}</span>`)
-                    .join('');
-                sharedBox.classList.remove('hidden');
-            } else {
-                sharedBox.classList.add('hidden');
-            }
-
-            const renderTierNotes = (zhStr, enStr) => {
-                const tokens = [...tokenizeIngredientList(zhStr), ...tokenizeIngredientList(enStr)];
-                if (tokens.length === 0) return `<span class="text-[11px] text-graphite/45 italic">—</span>`;
-                return `<div class="flex flex-wrap gap-1">${tokens.map(t => {
-                    const isShared = isTokenShared(t);
-                    return `<span class="px-2 py-0.5 rounded-full text-[10px] border ${isShared ? 'bg-champagneLight text-charcoal border-champagne font-semibold' : 'bg-alabaster text-charcoal border-hairline'}">${escapeHTML(t)}</span>`;
-                }).join('')}</div>`;
-            };
-
-            const colWidthClass = items.length === 2 ? 'w-1/2' : 'min-w-[165px]';
-
-            let html = `<table class="w-full border-collapse text-left">`;
-
-            // Header Row: Photo, Brand, Name
-            html += `<thead><tr class="border-b border-hairline bg-alabaster/70">`;
-            items.forEach((item, idx) => {
-                html += `
-                <th class="${colWidthClass} p-3 align-top ${idx > 0 ? 'border-l border-hairline' : ''}">
-                    <div class="w-full h-24 rounded-xl bg-white border border-hairline p-2 flex items-center justify-center mb-2 overflow-hidden">
-                        ${item.photo ? `<img src="${escapeHTML(item.photo)}" alt="" referrerpolicy="no-referrer" class="max-h-20 max-w-full object-contain object-center mx-auto">` : getFallbackBottleSVG(item.category, true)}
-                    </div>
-                    <span class="inline-block px-2 py-0.5 rounded-full text-[8px] uppercase tracking-wider font-semibold bg-white border border-hairline text-graphite mb-1">${escapeHTML(item.category)} · ${item.volume}mL</span>
-                    <p class="text-[9px] uppercase tracking-[0.16em] font-semibold text-champagne truncate">${escapeHTML(item.brand)}</p>
-                    <p class="editorial-title text-base font-medium text-charcoal leading-snug mt-0.5">${escapeHTML(item.name)}</p>
-                </th>`;
-            });
-            html += `</tr></thead><tbody>`;
-
-            // Price Row
-            html += `<tr class="border-b border-hairline"><td colspan="${items.length}" class="px-3 py-1 bg-ivory/70 text-[9px] uppercase tracking-wider font-semibold text-graphite">Price &amp; Value</td></tr>`;
-            html += `<tr class="border-b border-hairline">`;
-            items.forEach((item, idx) => {
-                const unitPrice = item.volume > 0 ? item.price / item.volume : 0;
-                const isBestValue = lowestUnitPrice !== null && unitPrice > 0 && Math.abs(unitPrice - lowestUnitPrice) < 0.001;
-                html += `
-                <td class="p-3 align-top ${idx > 0 ? 'border-l border-hairline' : ''}">
-                    <div class="space-y-1">
-                        <div>
-                            <span class="block text-[9px] text-graphite/65">Total Price</span>
-                            <span class="text-xs font-semibold text-charcoal">${item.category === 'Sample' ? 'Free / Sample' : formatCurrency(item.price)}</span>
-                        </div>
-                        <div class="pt-1">
-                            <span class="block text-[9px] text-graphite/65">Unit Price</span>
-                            <span class="text-xs font-semibold text-champagne">${formatCurrency(unitPrice)} / mL</span>
-                            ${isBestValue ? `<span class="mt-1 inline-block px-1.5 py-0.5 rounded bg-champagneLight text-charcoal text-[8px] uppercase tracking-wider font-semibold">Best $/mL</span>` : ''}
-                        </div>
-                    </div>
-                </td>`;
-            });
-            html += `</tr>`;
-
-            // General Notes Row
-            html += `<tr class="border-b border-hairline"><td colspan="${items.length}" class="px-3 py-1 bg-ivory/70 text-[9px] uppercase tracking-wider font-semibold text-graphite">香調 / General Notes</td></tr>`;
-            html += `<tr class="border-b border-hairline">`;
-            items.forEach((item, idx) => {
-                html += `
-                <td class="p-3 align-top ${idx > 0 ? 'border-l border-hairline' : ''}">
-                    ${item.generalNotes ? `<span class="inline-block px-2.5 py-0.5 rounded-full bg-champagneLight/85 border border-champagne/40 text-[11px] font-medium text-charcoal">${escapeHTML(item.generalNotes)}</span>` : `<span class="text-[11px] text-graphite/45 italic">—</span>`}
-                </td>`;
-            });
-            html += `</tr>`;
-
-            // Top Notes Row
-            html += `<tr class="border-b border-hairline"><td colspan="${items.length}" class="px-3 py-1 bg-ivory/70 text-[9px] uppercase tracking-wider font-semibold text-graphite">前調 / Top Notes</td></tr>`;
-            html += `<tr class="border-b border-hairline">`;
-            items.forEach((item, idx) => {
-                html += `<td class="p-3 align-top ${idx > 0 ? 'border-l border-hairline' : ''}">${renderTierNotes(item.topNotesZh, item.topNotesEn)}</td>`;
-            });
-            html += `</tr>`;
-
-            // Heart Notes Row
-            html += `<tr class="border-b border-hairline"><td colspan="${items.length}" class="px-3 py-1 bg-ivory/70 text-[9px] uppercase tracking-wider font-semibold text-graphite">中調 / Heart Notes</td></tr>`;
-            html += `<tr class="border-b border-hairline">`;
-            items.forEach((item, idx) => {
-                html += `<td class="p-3 align-top ${idx > 0 ? 'border-l border-hairline' : ''}">${renderTierNotes(item.heartNotesZh, item.heartNotesEn)}</td>`;
-            });
-            html += `</tr>`;
-
-            // Base Notes Row
-            html += `<tr class="border-b border-hairline"><td colspan="${items.length}" class="px-3 py-1 bg-ivory/70 text-[9px] uppercase tracking-wider font-semibold text-graphite">後調 / Base Notes</td></tr>`;
-            html += `<tr>`;
-            items.forEach((item, idx) => {
-                html += `<td class="p-3 align-top ${idx > 0 ? 'border-l border-hairline' : ''}">${renderTierNotes(item.baseNotesZh, item.baseNotesEn)}</td>`;
-            });
-            html += `</tr>`;
-
-            html += `</tbody></table>`;
-            container.innerHTML = html;
-        }
-
-        function onCategoryChange(presetVol) {
-            const categoryInput = document.querySelector('input[name="category"]:checked');
-            const category = categoryInput ? categoryInput.value : 'Bottle';
-            const giftedRow = document.getElementById('gifted-row');
-            const priceInput = document.getElementById('input-price');
-
-            if (category === 'Sample') {
-                if (giftedRow) giftedRow.classList.remove('hidden');
-                if (priceInput) {
-                    priceInput.value = 0;
-                    priceInput.disabled = true;
-                    priceInput.classList.add('opacity-60', 'bg-hairline/40');
+            // Detect shared ingredients across selected perfumes
+            const perItemIngs = items.map(item => getAllEntryIngredients(item));
+            const sharedIngredients = [];
+            perItemIngs[0].forEach(ing => {
+                const inOthers = perItemIngs.slice(1).some(otherList =>
+                    otherList.some(otherIng => ingredientsMatch(ing, otherIng))
+                );
+                if (inOthers && !sharedIngredients.some(s => ingredientsMatch(s, ing))) {
+                    sharedIngredients.push(ing);
                 }
-            } else {
-                if (giftedRow) giftedRow.classList.add('hidden');
-                if (priceInput) {
-                    priceInput.disabled = false;
-                    priceInput.classList.remove('opacity-60', 'bg-hairline/40');
+            });
+
+            if (sharedBox && sharedList) {
+                if (sharedIngredients.length > 0) {
+                    sharedBox.classList.remove('hidden');
+                    sharedList.innerHTML = sharedIngredients.map(ing =>
+                        `<span class="px-2.5 py-1 rounded-full bg-white border border-champagne/40 text-[10px] font-medium text-charcoal">${escapeHTML(ing)}</span>`
+                    ).join('');
+                } else {
+                    sharedBox.classList.add('hidden');
                 }
             }
 
-            renderVolumeOptions(category, presetVol);
-            updateLivePricePerMl();
-        }
+            const unitPrices = items.map(i => getUnitPrice(i));
+            const minUnitPrice = Math.min(...unitPrices);
 
-        function renderVolumeOptions(category, selectedVal) {
-            const container = document.getElementById('volume-options-container');
-            const customWrapper = document.getElementById('custom-volume-wrapper');
-            const volumeInput = document.getElementById('input-volume');
-            if (!container || !volumeInput) return;
+            const formatNotesCell = (noteObj) => {
+                const list = [
+                    ...(noteObj?.zh ? tokenizeIngredientList(noteObj.zh) : []),
+                    ...(noteObj?.en ? tokenizeIngredientList(noteObj.en) : [])
+                ];
+                if (list.length === 0) return '<span class="text-graphite/40">—</span>';
+                return list.map(ing => {
+                    const isShared = sharedIngredients.some(s => ingredientsMatch(s, ing));
+                    return `<span class="inline-block px-2 py-0.5 m-0.5 rounded-full text-[10px] ${
+                        isShared
+                            ? 'bg-champagneLight text-charcoal font-semibold border border-champagne/50'
+                            : 'bg-alabaster text-graphite border border-hairline'
+                    }">${escapeHTML(ing)}</span>`;
+                }).join('');
+            };
 
-            const presets = VOLUME_PRESETS[category] || [50, 100];
-            const targetVol = selectedVal !== undefined ? Number(selectedVal) : presets[0];
-            const isPreset = presets.includes(targetVol);
-
-            let html = presets.map(v => `
-                <button type="button" data-vol="${v}" onclick="selectVolumePreset(${v})" class="vol-option-btn min-h-[36px] px-3 rounded-xl border text-[11px] font-medium transition-all cursor-pointer ${isPreset && targetVol === v ? 'bg-charcoal text-white border-charcoal' : 'bg-alabaster text-graphite border-hairline active:border-champagne'}">
-                    ${v} mL
-                </button>
-            `).join('');
-
-            html += `
-                <button type="button" data-vol="others" onclick="selectVolumePreset('others')" class="vol-option-btn min-h-[36px] px-3 rounded-xl border text-[11px] font-medium transition-all cursor-pointer ${!isPreset ? 'bg-charcoal text-white border-charcoal' : 'bg-alabaster text-graphite border-hairline active:border-champagne'}">
-                    Others
-                </button>
-            `;
-            container.innerHTML = html;
-
-            if (isPreset) {
-                if (customWrapper) customWrapper.classList.add('hidden');
-                volumeInput.value = targetVol;
-            } else {
-                if (customWrapper) customWrapper.classList.remove('hidden');
-                volumeInput.value = targetVol || '';
-            }
-        }
-
-        function selectVolumePreset(choice) {
-            const customWrapper = document.getElementById('custom-volume-wrapper');
-            const volumeInput = document.getElementById('input-volume');
-
-            document.querySelectorAll('.vol-option-btn').forEach(btn => {
-                const match = String(btn.dataset.vol) === String(choice);
-                btn.className = match
-                    ? 'vol-option-btn min-h-[36px] px-3 rounded-xl border text-[11px] font-medium transition-all cursor-pointer bg-charcoal text-white border-charcoal'
-                    : 'vol-option-btn min-h-[36px] px-3 rounded-xl border text-[11px] font-medium transition-all cursor-pointer bg-alabaster text-graphite border-hairline active:border-champagne';
-            });
-
-            if (choice === 'others') {
-                customWrapper.classList.remove('hidden');
-                volumeInput.value = '';
-                volumeInput.focus();
-            } else {
-                customWrapper.classList.add('hidden');
-                volumeInput.value = choice;
-            }
-            updateLivePricePerMl();
-        }
-
-        function handleColorChange(slot) {
-            if (slot === 1) color1Selected = true;
-            if (slot === 2) color2Selected = true;
-            updateColorPreview();
-        }
-
-        function renderColorDotHTML(colorStr, sizePx = 14) {
-            if (!colorStr) return '';
-            const colors = colorStr.split('/').map(s => s.trim()).filter(Boolean);
-            if (colors.length === 0) return '';
-
-            if (colors.length === 1) {
-                return `<span class="inline-block rounded-full border border-charcoal/25 shadow-2xs shrink-0" style="width:${sizePx}px;height:${sizePx}px;background-color:${escapeHTML(colors[0])};" title="${escapeHTML(colors[0])}"></span>`;
-            }
-
-            const c1 = escapeHTML(colors[0]);
-            const c2 = escapeHTML(colors[1]);
-            return `
-                <span class="relative inline-block rounded-full border border-charcoal/30 shadow-2xs overflow-hidden shrink-0" style="width:${sizePx}px;height:${sizePx}px;background:linear-gradient(135deg, ${c1} 0%, ${c1} 47%, #FFFFFF 47%, #FFFFFF 53%, ${c2} 53%, ${c2} 100%);" title="${c1} / ${c2}">
-                    <svg viewBox="0 0 16 16" class="absolute inset-0 w-full h-full pointer-events-none">
-                        <line x1="14.5" y1="1.5" x2="1.5" y2="14.5" stroke="rgba(26,26,26,0.55)" stroke-width="1.35" />
-                    </svg>
-                </span>
+            container.innerHTML = `
+                <table class="w-full text-left border-collapse min-w-[340px]">
+                    <thead>
+                        <tr class="border-b border-hairline bg-alabaster/60">
+                            <th class="p-2.5 text-[9px] uppercase tracking-wider text-graphite font-semibold w-20 align-bottom">Detail</th>
+                            ${items.map(item => `
+                                <th class="p-2.5 align-top min-w-[130px] border-l border-hairline/60">
+                                    <div class="h-16 bg-white rounded-xl border border-hairline/70 p-1.5 flex items-center justify-center mb-1.5">
+                                        ${renderBottleImageHTML(item, 'h-12')}
+                                    </div>
+                                    <span class="text-[8px] uppercase tracking-widest text-champagne font-semibold block truncate">${escapeHTML(item.brand)}</span>
+                                    <span class="editorial-title text-sm font-semibold text-charcoal leading-tight block">${escapeHTML(item.name)}</span>
+                                </th>
+                            `).join('')}
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-hairline/70 text-[11px]">
+                        <tr>
+                            <td class="p-2.5 text-[9px] uppercase tracking-wider text-graphite font-semibold bg-alabaster/30">Format</td>
+                            ${items.map(item => `<td class="p-2.5 border-l border-hairline/60 text-charcoal font-medium">${escapeHTML(item.category)} (${item.volume} mL)</td>`).join('')}
+                        </tr>
+                        <tr>
+                            <td class="p-2.5 text-[9px] uppercase tracking-wider text-graphite font-semibold bg-alabaster/30">Price</td>
+                            ${items.map(item => `<td class="p-2.5 border-l border-hairline/60 text-charcoal font-semibold">$${Number(item.price).toFixed(2)}</td>`).join('')}
+                        </tr>
+                        <tr>
+                            <td class="p-2.5 text-[9px] uppercase tracking-wider text-graphite font-semibold bg-alabaster/30">$/mL</td>
+                            ${items.map(item => {
+                                const up = getUnitPrice(item);
+                                const isBest = up === minUnitPrice && up > 0;
+                                return `<td class="p-2.5 border-l border-hairline/60 font-semibold ${isBest ? 'text-champagne' : 'text-charcoal'}">
+                                    $${up.toFixed(2)}/mL
+                                    ${isBest ? `<span class="block text-[8px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-champagneLight/80 text-charcoal w-max mt-0.5">Best $/mL</span>` : ''}
+                                </td>`;
+                            }).join('')}
+                        </tr>
+                        <tr>
+                            <td class="p-2.5 text-[9px] uppercase tracking-wider text-graphite font-semibold bg-alabaster/30">General</td>
+                            ${items.map(item => `<td class="p-2.5 border-l border-hairline/60 text-charcoal">${escapeHTML(item.generalNotes || '—')}</td>`).join('')}
+                        </tr>
+                        <tr>
+                            <td class="p-2.5 text-[9px] uppercase tracking-wider text-graphite font-semibold bg-alabaster/30 align-top">Top 前調</td>
+                            ${items.map(item => `<td class="p-2 border-l border-hairline/60 align-top">${formatNotesCell(item.topNotes)}</td>`).join('')}
+                        </tr>
+                        <tr>
+                            <td class="p-2.5 text-[9px] uppercase tracking-wider text-graphite font-semibold bg-alabaster/30 align-top">Heart 中調</td>
+                            ${items.map(item => `<td class="p-2 border-l border-hairline/60 align-top">${formatNotesCell(item.heartNotes)}</td>`).join('')}
+                        </tr>
+                        <tr>
+                            <td class="p-2.5 text-[9px] uppercase tracking-wider text-graphite font-semibold bg-alabaster/30 align-top">Base 後調</td>
+                            ${items.map(item => `<td class="p-2 border-l border-hairline/60 align-top">${formatNotesCell(item.baseNotes)}</td>`).join('')}
+                        </tr>
+                    </tbody>
+                </table>
             `;
         }
 
-        function updateColorPreview() {
-            const c1 = document.getElementById('input-color-1').value;
-            const c2 = document.getElementById('input-color-2').value;
-            const previewDisplay = document.getElementById('color-preview-display');
-            const label1 = document.getElementById('color-1-label');
-            const label2 = document.getElementById('color-2-label');
-
-            label1.textContent = color1Selected ? c1.toUpperCase() : 'Color 1 (None)';
-            label2.textContent = color2Selected ? c2.toUpperCase() : 'Color 2 (None)';
-
-            if (color1Selected && color2Selected) {
-                const combined = `${c1.toUpperCase()} / ${c2.toUpperCase()}`;
-                previewDisplay.innerHTML = `${renderColorDotHTML(combined, 16)} <span>${combined}</span>`;
-            } else if (color1Selected) {
-                const single = c1.toUpperCase();
-                previewDisplay.innerHTML = `${renderColorDotHTML(single, 16)} <span>${single}</span>`;
-            } else if (color2Selected) {
-                const single = c2.toUpperCase();
-                previewDisplay.innerHTML = `${renderColorDotHTML(single, 16)} <span>${single}</span>`;
-            } else {
-                previewDisplay.textContent = 'No color';
-            }
-        }
-
-        function clearColors() {
-            color1Selected = false;
-            color2Selected = false;
-            document.getElementById('input-color-1').value = '#D4AF37';
-            document.getElementById('input-color-2').value = '#8C6239';
-            updateColorPreview();
-        }
-
-        function clearFormEntries() {
-            document.getElementById('input-brand').value = '';
-            document.getElementById('input-name').value = '';
-            const category = document.querySelector('input[name="category"]:checked').value;
-            renderVolumeOptions(category);
-            if (!document.getElementById('input-price').disabled) {
-                document.getElementById('input-price').value = '';
-            }
-            document.getElementById('input-merchant').value = '';
-            document.getElementById('input-gifted').value = '';
-            document.getElementById('input-general-notes').value = '';
-            const notesPara = document.getElementById('input-notes-paragraph');
-            if (notesPara) notesPara.value = '';
-            document.getElementById('input-top-notes-zh').value = '';
-            document.getElementById('input-top-notes-en').value = '';
-            document.getElementById('input-heart-notes-zh').value = '';
-            document.getElementById('input-heart-notes-en').value = '';
-            document.getElementById('input-base-notes-zh').value = '';
-            document.getElementById('input-base-notes-en').value = '';
-            document.getElementById('input-remarks').value = '';
-            const statusEl = document.getElementById('smart-parse-status');
-            if (statusEl) {
-                statusEl.innerHTML = 'Paste text and press <strong>Auto-Fill</strong> to extract 前調 / 中調 / 後調 and Top / Heart / Base notes.';
-                statusEl.className = 'text-[9px] text-graphite/75';
-            }
-            clearColors();
-            clearPhotoSelection();
-            updateLivePricePerMl();
-            showToast('Form entry cleared');
-        }
-
-        function formatCurrency(num) {
-            return '$' + Number(num).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        }
-
-        function getFallbackBottleSVG(category = 'Bottle', compact = false) {
-            const sizeClass = compact ? 'w-10 h-10 stroke-[1.3]' : (category === 'Bottle' ? 'w-20 h-20 stroke-[1.1]' : 'w-16 h-16 stroke-[1.2]');
-            const labelText = category === 'Sample' ? '2mL Vial' : (category === 'Decant' ? 'Atomizer' : 'Flacon');
-
-            if (compact) {
-                return `<div class="flex flex-col items-center justify-center text-graphite/35"><svg class="${sizeClass}" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="6" y="8" width="12" height="13" rx="2" /><path d="M9 8V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3" /><path d="M10 2h4" /></svg></div>`;
-            }
-            if (category === 'Sample') {
-                return `<div class="flex flex-col items-center justify-center text-graphite/35"><svg class="${sizeClass}" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="9" y="7" width="6" height="14" rx="1.5" /><path d="M10 7V4h4v3" /><path d="M9 11h6" /></svg><span class="text-[10px] uppercase tracking-widest mt-2 text-graphite/40">${labelText}</span></div>`;
-            }
-            if (category === 'Decant') {
-                return `<div class="flex flex-col items-center justify-center text-graphite/35"><svg class="${sizeClass}" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="8" y="8" width="8" height="13" rx="1.5" /><path d="M9.5 8V5h5v3" /><path d="M12 2v3" /></svg><span class="text-[10px] uppercase tracking-widest mt-2 text-graphite/40">${labelText}</span></div>`;
-            }
-            return `<div class="flex flex-col items-center justify-center text-graphite/35"><svg class="${sizeClass}" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="6" y="8" width="12" height="13" rx="2" /><path d="M9 8V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3" /><path d="M10 2h4" /><rect x="9" y="12" width="6" height="5" rx="0.5" /></svg><span class="text-[10px] uppercase tracking-widest mt-2 text-graphite/40">${labelText}</span></div>`;
-        }
-
-        function renderBilingualPyramidHTML(item, compact = false) {
-            const tiers = [
-                { labelZh: '前調', labelEn: 'Top notes', zh: item.topNotesZh, en: item.topNotesEn },
-                { labelZh: '中調', labelEn: 'Heart notes', zh: item.heartNotesZh, en: item.heartNotesEn },
-                { labelZh: '後調', labelEn: 'Base notes', zh: item.baseNotesZh, en: item.baseNotesEn }
-            ];
-
-            const activeTiers = tiers.filter(t => t.zh || t.en);
-            if (activeTiers.length === 0 && !item.generalNotes) {
-                return `<span class="text-xs italic text-graphite/60">No olfactory notes entered.</span>`;
-            }
-
-            const renderIngredientButtons = (rawStr, lang) => {
-                const ingredients = tokenizeIngredientList(rawStr);
-                if (ingredients.length === 0) return '';
-                return ingredients.map(ing => {
-                    const isSelected = activeIngredientFilter && ingredientsShareCoreWord(activeIngredientFilter, ing);
-                    const escapedIng = escapeHTML(ing);
-                    const jsSafeIng = ing.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-                    const pillClass = isSelected
-                        ? 'bg-charcoal text-white border-charcoal shadow-2xs'
-                        : (lang === 'zh'
-                            ? 'bg-champagneLight/65 hover:bg-champagneLight active:bg-charcoal active:text-white text-charcoal border-champagne/40'
-                            : 'bg-alabaster hover:bg-ivory active:bg-charcoal active:text-white text-charcoal border-hairline');
-                    return `<button type="button" onclick="event.stopPropagation(); filterByIngredient('${jsSafeIng}')" title="Find all perfumes containing ${escapedIng}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors cursor-pointer ${pillClass}"><span>${escapedIng}</span></button>`;
-                }).join('');
-            };
-
-            let html = `<div class="w-full space-y-${compact ? '2' : '2.5'}">`;
-            if (item.generalNotes && !compact) {
-                html += `<div class="flex items-center justify-between bg-champagneLight/45 border border-champagne/30 rounded-xl px-3 py-2"><span class="text-[10px] uppercase tracking-wider text-graphite">香調 / General Notes</span><span class="text-xs font-semibold text-charcoal">${escapeHTML(item.generalNotes)}</span></div>`;
-            }
-
-            activeTiers.forEach(tier => {
-                const zhButtons = renderIngredientButtons(tier.zh, 'zh');
-                const enButtons = renderIngredientButtons(tier.en, 'en');
-                html += `
-                <div class="bg-${compact ? 'alabaster/85' : 'white'} border border-hairline rounded-xl px-3 py-2.5 space-y-2">
-                    <div class="flex items-center justify-between border-b border-hairline/60 pb-1">
-                        <span class="text-[10px] font-semibold tracking-wide text-charcoal">${tier.labelZh} <span class="text-champagne font-normal ml-1">${tier.labelEn}</span></span>
-                    </div>
-                    <div class="flex flex-wrap gap-1.5">
-                        ${zhButtons}
-                        ${enButtons}
-                    </div>
-                </div>`;
-            });
-            html += `</div>`;
-            return html;
-        }
-
-        function renderCollection() {
-            const grid = document.getElementById('perfume-grid');
-            const emptyState = document.getElementById('empty-state');
-            const resultsCounter = document.getElementById('results-counter');
-            const notesFilterPills = document.getElementById('notes-filter-pills');
-            const ingredientBar = document.getElementById('active-ingredient-bar');
-            const ingredientNameEl = document.getElementById('active-ingredient-name');
-
-            if (ingredientBar && ingredientNameEl) {
-                if (activeIngredientFilter) {
-                    ingredientNameEl.textContent = activeIngredientFilter;
-                    ingredientBar.classList.remove('hidden');
-                    ingredientBar.classList.add('flex');
-                } else {
-                    ingredientBar.classList.add('hidden');
-                    ingredientBar.classList.remove('flex');
-                }
-            }
-
-            document.getElementById('nav-count-badge').textContent = collection.length;
-            document.getElementById('stat-bottle-count').textContent = collection.filter(i => i.category === 'Bottle').length;
-            document.getElementById('stat-decant-count').textContent = collection.filter(i => i.category === 'Decant').length;
-            document.getElementById('stat-sample-count').textContent = collection.filter(i => i.category === 'Sample').length;
-
-            // Compute General Notes Counts across the active format filter
-            const notesCounts = {
-                '花香調': 0,
-                '清新調': 0,
-                '木質調': 0,
-                '琥珀調': 0
-            };
-            const baseForCounts = collection.filter(item => activeFilter === 'All' || item.category === activeFilter);
-            baseForCounts.forEach(item => {
-                if (item.generalNotes) {
-                    notesCounts[item.generalNotes] = (notesCounts[item.generalNotes] || 0) + 1;
-                }
-            });
-
-            // Render General Notes Filter Buttons with Category Counts in Brackets
-            const activeBadge = document.getElementById('active-general-note-badge');
-            if (activeBadge) {
-                if (activeGeneralNotesFilter !== 'All') {
-                    activeBadge.textContent = activeGeneralNotesFilter;
-                    activeBadge.classList.remove('hidden');
-                } else {
-                    activeBadge.classList.add('hidden');
-                }
-            }
-            // Render General Notes Filter Bar
-            let pillsHtml = `<button type="button" onclick="setGeneralNotesFilter('All')" class="shrink-0 min-h-[38px] px-4 rounded-full text-xs font-medium tracking-wide transition-all cursor-pointer ${activeGeneralNotesFilter === 'All' ? 'bg-charcoal text-white' : 'bg-white text-graphite border border-hairline'}">All</button>`;
-            Object.entries(notesCounts).forEach(([note, count]) => {
-                const active = activeGeneralNotesFilter === note;
-                pillsHtml += `<button type="button" onclick="setGeneralNotesFilter('${escapeHTML(note)}')" class="shrink-0 min-h-[38px] px-4 rounded-full text-xs font-medium tracking-wide transition-all cursor-pointer ${active ? 'bg-charcoal text-white' : 'bg-white text-graphite border border-hairline'}">${escapeHTML(note)} (${count})</button>`;
-            });
-            if (notesFilterPills) {
-                notesFilterPills.innerHTML = pillsHtml;
-            }
-
-            // Filter items
-            let filtered = collection.filter(item => {
-                const matchesCategory = activeFilter === 'All' || item.category === activeFilter;
-                const matchesGeneralNote = activeGeneralNotesFilter === 'All' || item.generalNotes === activeGeneralNotesFilter;
-                if (!matchesCategory || !matchesGeneralNote) return false;
-
-                if (activeIngredientFilter) {
-                    const itemIngredients = [
-                        ...tokenizeIngredientList(item.topNotesZh),
-                        ...tokenizeIngredientList(item.topNotesEn),
-                        ...tokenizeIngredientList(item.heartNotesZh),
-                        ...tokenizeIngredientList(item.heartNotesEn),
-                        ...tokenizeIngredientList(item.baseNotesZh),
-                        ...tokenizeIngredientList(item.baseNotesEn)
-                    ];
-
-                    const hasIngredient = itemIngredients.some(ing => ingredientsShareCoreWord(activeIngredientFilter, ing));
-                    if (!hasIngredient) return false;
-                }
-
-                if (!searchQuery) return true;
-                const searchableText = [item.brand, item.name, item.merchant, item.generalNotes, item.topNotesZh, item.topNotesEn, item.heartNotesZh, item.heartNotesEn, item.baseNotesZh, item.baseNotesEn, item.giftedBy, item.remarks].join(' ').toLowerCase();
-                return searchQuery.split(/\s+/).every(token => searchableText.includes(token));
-            });
-
-            // Sort
-            filtered.sort((a, b) => {
-                const pA = a.volume > 0 ? a.price / a.volume : 0;
-                const pB = b.volume > 0 ? b.price / b.volume : 0;
-                const dA = (Number(a.year) * 100) + Number(a.month);
-                const dB = (Number(b.year) * 100) + Number(b.month);
-
-                if (sortOption === 'date-desc') return dB - dA;
-                if (sortOption === 'date-asc') return dA - dB;
-                if (sortOption === 'price-ml-asc') return pA - pB;
-                if (sortOption === 'price-ml-desc') return pB - pA;
-                return 0;
-            });
-
-            resultsCounter.textContent = `Total: ${collection.length} ${collection.length === 1 ? 'Item' : 'Items'}`;
-
-            const ingredientCountEl = document.getElementById('active-ingredient-count');
-            if (ingredientCountEl && activeIngredientFilter) {
-                ingredientCountEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'Item' : 'Items'}`;
-            }
-
-            const compareBottomBar = document.getElementById('compare-bottom-bar');
-            if (compareBottomBar) {
-                compareBottomBar.classList.toggle('hidden', collection.length < 2);
-            }
-
-            if (filtered.length === 0) {
-                grid.innerHTML = '';
-                grid.classList.add('hidden');
-                emptyState.classList.remove('hidden');
-                if (window.lucide) lucide.createIcons();
-                return;
-            }
-
-            emptyState.classList.add('hidden');
-            grid.classList.remove('hidden');
-
-            if (collectionViewMode === 'all-info' || activeIngredientFilter) {
-                grid.className = 'grid grid-cols-1 gap-3.5 pt-1';
-                grid.innerHTML = filtered.map(item => {
-                    const pricePerMl = item.volume > 0 ? item.price / item.volume : 0;
-                    const formattedDate = formatPurchaseDateDisplay(item, false);
-                    let badgeStyle = 'bg-alabaster text-charcoal border-hairline';
-                    if (item.category === 'Decant') badgeStyle = 'bg-champagneLight/60 text-charcoal border-champagne/30';
-                    if (item.category === 'Sample') badgeStyle = 'bg-ivory text-graphite border-hairline';
-
-                    const colorDot = item.color ? renderColorDotHTML(item.color, 15) : '';
-                    const emptyCardClass = item.isEmpty ? 'opacity-50 grayscale-[45%] bg-alabaster/70' : 'bg-white';
-                    const isPicked = compareMode && selectedCompareIds.includes(item.id);
-                    const compareRingClass = isPicked ? 'ring-2 ring-champagne border-champagne' : 'border-hairline';
-
-                    return `
-                    <article onclick="handleCardClick('${item.id}')" class="perfume-card ${emptyCardClass} rounded-2xl border ${compareRingClass} p-3.5 cursor-pointer shadow-[0_2px_10px_rgba(0,0,0,0.02)] transition-all">
-                        <div class="grid grid-cols-12 gap-3 items-stretch">
-                            <!-- Left Part: Photo & Basic Information -->
-                            <div class="col-span-5 flex flex-col justify-between pr-2.5 border-r border-hairline/70 space-y-2.5">
-                                <div class="space-y-2">
-                                    <div class="relative w-full h-24 rounded-xl bg-[#FFFFFF] border border-hairline p-2 flex items-center justify-center overflow-hidden">
-                                        <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full text-[8px] uppercase tracking-[0.1em] font-semibold border ${badgeStyle}">${escapeHTML(item.category)}</span>
-                                        ${compareMode ? `<span class="absolute top-1.5 right-1.5 w-5 h-5 rounded-full border flex items-center justify-center ${isPicked ? 'bg-charcoal border-charcoal text-white' : 'bg-white/95 border-hairline text-transparent'}"><i data-lucide="check" class="w-3 h-3"></i></span>` : (item.isEmpty ? `<span class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full text-[8px] uppercase tracking-[0.08em] font-semibold bg-charcoal text-white">Empty</span>` : '')}
-                                        ${colorDot ? `<span class="absolute bottom-1.5 left-1.5 flex items-center justify-center bg-white/90 p-0.5 rounded-full shadow-2xs">${colorDot}</span>` : ''}
-                                        ${item.photo ? `<img src="${escapeHTML(item.photo)}" alt="" referrerpolicy="no-referrer" class="max-h-20 max-w-full object-contain object-center mx-auto">` : getFallbackBottleSVG(item.category, true)}
-                                    </div>
-
-                                    <div class="space-y-1">
-                                        ${item.generalNotes ? `<span class="inline-block px-2 py-0.5 rounded-full text-[9px] font-medium bg-champagneLight/85 text-charcoal border border-champagne/30">${escapeHTML(item.generalNotes)}</span>` : ''}
-                                        <p class="text-[9px] uppercase tracking-[0.16em] font-semibold text-champagne truncate">${escapeHTML(item.brand)}</p>
-                                        <h3 class="editorial-title text-base text-charcoal font-medium leading-snug">${escapeHTML(item.name)}</h3>
-                                    </div>
-                                </div>
-
-                                <div class="space-y-1.5 pt-2 border-t border-hairline/70 text-[10px]">
-                                    <div class="flex items-center justify-between">
-                                        <span class="text-graphite/65">Volume</span>
-                                        <span class="font-semibold text-charcoal">${item.volume} mL</span>
-                                    </div>
-                                    <div class="flex items-center justify-between">
-                                        <span class="text-graphite/65">Price</span>
-                                        <span class="font-semibold text-charcoal">${formatCurrency(item.price)}</span>
-                                    </div>
-                                    <div class="flex items-center justify-between">
-                                        <span class="text-graphite/65">Unit</span>
-                                        <span class="font-semibold text-champagne">${formatCurrency(pricePerMl)}/mL</span>
-                                    </div>
-                                    <div class="pt-1 border-t border-hairline/50 text-[9px] text-graphite space-y-0.5">
-                                        <p class="truncate"><strong class="font-medium text-charcoal">Store:</strong> ${escapeHTML(item.merchant || '—')}</p>
-                                        <p>${formattedDate}</p>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- Right Part: Olfactory Notes Details -->
-                            <div class="col-span-7 flex flex-col justify-start min-w-0">
-                                <span class="block text-[9px] uppercase tracking-wider text-graphite/70 font-semibold mb-1.5">Olfactory Notes</span>
-                                ${renderBilingualPyramidHTML(item, true)}
-                                ${item.remarks ? `
-                                <div class="mt-2 pt-2 border-t border-hairline/70">
-                                    <span class="block text-[9px] uppercase tracking-wider text-graphite/70 font-semibold mb-0.5">Remarks</span>
-                                    <p class="text-[11px] text-charcoal leading-relaxed whitespace-pre-line">${escapeHTML(item.remarks)}</p>
-                                </div>` : ''}
-                            </div>
-                        </div>
-                    </article>`;
-                }).join('');
-            } else {
-                grid.className = 'grid grid-cols-2 gap-3 pt-1';
-                grid.innerHTML = filtered.map(item => {
-                    const pricePerMl = item.volume > 0 ? item.price / item.volume : 0;
-                    const shortDate = formatPurchaseDateDisplay(item, true);
-                    let badgeStyle = 'bg-alabaster text-charcoal border-hairline';
-                    if (item.category === 'Decant') badgeStyle = 'bg-champagneLight/60 text-charcoal border-champagne/30';
-                    if (item.category === 'Sample') badgeStyle = 'bg-ivory text-graphite border-hairline';
-
-                    const colorDotBadge = item.color ? `<span class="absolute bottom-2 left-2 flex items-center justify-center bg-white/90 p-0.5 rounded-full shadow-2xs">${renderColorDotHTML(item.color, 14)}</span>` : '';
-                    const emptyCardClass = item.isEmpty ? 'opacity-50 grayscale-[45%] bg-alabaster/70' : 'bg-white';
-                    const isPicked = compareMode && selectedCompareIds.includes(item.id);
-                    const compareRingClass = isPicked ? 'ring-2 ring-champagne border-champagne' : 'border-hairline';
-
-                    return `
-                    <article onclick="handleCardClick('${item.id}')" class="perfume-card ${emptyCardClass} rounded-2xl border ${compareRingClass} overflow-hidden cursor-pointer flex flex-col justify-between shadow-[0_2px_8px_rgba(0,0,0,0.02)] transition-all">
-                        <div class="relative bg-[#FFFFFF] h-40 p-4 flex items-center justify-center border-b border-hairline/70 overflow-hidden">
-                            <span class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full text-[9px] uppercase tracking-[0.12em] font-medium border ${badgeStyle}">${escapeHTML(item.category)}${item.isEmpty ? ' · Empty' : ''}</span>
-                            ${compareMode ? `<span class="absolute top-2.5 right-2.5 w-6 h-6 rounded-full border flex items-center justify-center shadow-2xs ${isPicked ? 'bg-charcoal border-charcoal text-white' : 'bg-white/95 border-hairline text-transparent'}"><i data-lucide="check" class="w-3.5 h-3.5"></i></span>` : `<span class="absolute top-2.5 right-2.5 text-[10px] font-medium text-graphite/70">${item.volume}mL</span>`}
-                            ${item.generalNotes ? `<span class="absolute bottom-2 right-2 px-2 py-0.5 rounded-full text-[9px] font-medium bg-champagneLight/85 text-charcoal border border-champagne/30">${escapeHTML(item.generalNotes)}</span>` : ''}
-                            ${colorDotBadge}
-                            ${item.photo ? `<img src="${escapeHTML(item.photo)}" alt="" referrerpolicy="no-referrer" class="max-h-32 max-w-full object-contain object-center mx-auto">` : getFallbackBottleSVG(item.category)}
-                        </div>
-
-                        <div class="p-3 flex-grow flex flex-col justify-between bg-white">
-                            <div>
-                                <p class="text-[10px] uppercase tracking-[0.16em] font-semibold text-champagne mb-0.5 truncate">${escapeHTML(item.brand)}</p>
-                                <h3 class="editorial-title text-lg text-charcoal font-medium leading-snug line-clamp-2">${escapeHTML(item.name)}</h3>
-                            </div>
-                            <div class="mt-2.5 pt-2 border-t border-hairline/70 flex items-center justify-between text-[11px]">
-                                <span class="font-semibold text-charcoal">${formatCurrency(pricePerMl)}/mL</span>
-                                <span class="text-[10px] text-graphite/70">${shortDate}</span>
-                            </div>
-                        </div>
-                    </article>`;
-                }).join('');
-            }
-            if (window.lucide) lucide.createIcons();
-        }
-
+        /* ================= DETAIL MODAL ================= */
         function openDetailModal(id) {
-            const item = collection.find(p => p.id === id);
+            const item = collection.find(i => i.id === id);
             if (!item) return;
 
-            const modal = document.getElementById('detail-modal');
-            const pricePerMl = item.volume > 0 ? item.price / item.volume : 0;
-
-            document.getElementById('modal-category-badge').textContent = item.isEmpty ? `${item.category} · Empty` : item.category;
+            document.getElementById('modal-category-badge').textContent = item.category;
+            document.getElementById('modal-image-wrapper').innerHTML = renderBottleImageHTML(item, 'max-h-44');
             document.getElementById('modal-brand').textContent = item.brand;
             document.getElementById('modal-name').textContent = item.name;
             document.getElementById('modal-volume').textContent = `${item.volume} mL`;
-            document.getElementById('modal-price').textContent = formatCurrency(item.price);
-            document.getElementById('modal-price-ml').textContent = `${formatCurrency(pricePerMl)} / mL`;
-            document.getElementById('modal-date').textContent = formatPurchaseDateDisplay(item, false);
+            document.getElementById('modal-price').textContent = `$${Number(item.price).toFixed(2)}`;
+            document.getElementById('modal-price-ml').textContent = `$${getUnitPrice(item).toFixed(2)} / mL`;
+            document.getElementById('modal-date').textContent = formatPurchaseDateDisplay(item.purchaseDate);
             document.getElementById('modal-merchant').textContent = item.merchant || '—';
 
             const colorBadge = document.getElementById('modal-color-badge');
-            if (item.color) {
-                colorBadge.innerHTML = renderColorDotHTML(item.color, 16);
+            if (item.colors && item.colors.length > 0) {
                 colorBadge.classList.remove('hidden');
                 colorBadge.classList.add('inline-flex');
+                colorBadge.innerHTML = renderColorDotsHTML(item.colors);
             } else {
                 colorBadge.classList.add('hidden');
                 colorBadge.classList.remove('inline-flex');
@@ -2096,52 +1706,30 @@
 
             const giftedContainer = document.getElementById('modal-gifted-container');
             if (item.giftedBy) {
-                document.getElementById('modal-gifted').textContent = item.giftedBy;
                 giftedContainer.classList.remove('hidden');
+                document.getElementById('modal-gifted').textContent = item.giftedBy;
             } else {
                 giftedContainer.classList.add('hidden');
             }
 
-            const imgWrapper = document.getElementById('modal-image-wrapper');
-            imgWrapper.innerHTML = item.photo ? `<img src="${escapeHTML(item.photo)}" alt="" referrerpolicy="no-referrer" class="max-h-44 max-w-full object-contain object-center mx-auto">` : getFallbackBottleSVG(item.category);
+            const notesContainer = document.getElementById('modal-notes-container');
+            notesContainer.innerHTML = renderBilingualPyramidHTML(item);
 
-            document.getElementById('modal-notes-container').innerHTML = renderBilingualPyramidHTML(item, false);
-
-            const modalRemarksContainer = document.getElementById('modal-remarks-container');
-            const modalRemarksEl = document.getElementById('modal-remarks');
-            if (item.remarks && item.remarks.trim()) {
-                modalRemarksEl.textContent = item.remarks.trim();
-                modalRemarksContainer.classList.remove('hidden');
+            const remarksContainer = document.getElementById('modal-remarks-container');
+            if (item.remarks) {
+                remarksContainer.classList.remove('hidden');
+                document.getElementById('modal-remarks').textContent = item.remarks;
             } else {
-                modalRemarksEl.textContent = '';
-                modalRemarksContainer.classList.add('hidden');
+                remarksContainer.classList.add('hidden');
             }
 
+            document.getElementById('modal-delete-btn').onclick = () => deleteEntry(item.id);
             document.getElementById('modal-edit-btn').onclick = () => {
                 closeDetailModal();
-                startEditEntry(item.id);
+                switchView('new', item);
             };
 
-            const deleteBtn = document.getElementById('modal-delete-btn');
-            pendingDeleteId = null;
-            deleteBtn.innerHTML = `<i data-lucide="trash-2" class="w-4 h-4"></i><span>Remove</span>`;
-            deleteBtn.className = 'min-h-[44px] px-4 rounded-full text-xs font-medium text-red-700 active:bg-red-50 transition flex items-center gap-1.5 cursor-pointer';
-            
-            deleteBtn.onclick = () => {
-                if (pendingDeleteId !== item.id) {
-                    pendingDeleteId = item.id;
-                    deleteBtn.innerHTML = `<i data-lucide="alert-circle" class="w-4 h-4"></i><span>Tap to confirm</span>`;
-                    deleteBtn.className = 'min-h-[44px] px-4 rounded-full text-xs font-medium bg-red-600 text-white transition flex items-center gap-1.5 cursor-pointer';
-                    if (window.lucide) lucide.createIcons();
-                } else {
-                    collection = collection.filter(p => p.id !== item.id);
-                    saveCollection();
-                    closeDetailModal();
-                    renderCollection();
-                    showToast('Fragrance removed');
-                }
-            };
-
+            const modal = document.getElementById('detail-modal');
             modal.classList.remove('hidden');
             modal.classList.add('flex');
             if (window.lucide) lucide.createIcons();
@@ -2149,373 +1737,537 @@
 
         function closeDetailModal(event) {
             if (event && event.target !== event.currentTarget) return;
-            document.getElementById('detail-modal').classList.add('hidden');
-            document.getElementById('detail-modal').classList.remove('flex');
-            pendingDeleteId = null;
+            const modal = document.getElementById('detail-modal');
+            if (modal) {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }
+        }
+
+        function renderBilingualPyramidHTML(item) {
+            const tiers = [
+                { label: '前調 Top', data: item.topNotes },
+                { label: '中調 Heart', data: item.heartNotes },
+                { label: '後調 Base', data: item.baseNotes }
+            ];
+
+            let html = '';
+            if (item.generalNotes) {
+                html += `<span class="px-3 py-1 rounded-full bg-charcoal text-white text-[10px] font-medium">${escapeHTML(item.generalNotes)}</span>`;
+            }
+
+            tiers.forEach(tier => {
+                const ingredients = [
+                    ...(tier.data?.zh ? tokenizeIngredientList(tier.data.zh) : []),
+                    ...(tier.data?.en ? tokenizeIngredientList(tier.data.en) : [])
+                ];
+                ingredients.forEach(ing => {
+                    html += `<button type="button" onclick="setIngredientFilter('${escapeHTML(ing).replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded-full bg-white border border-hairline text-[10px] text-charcoal active:bg-champagneLight transition cursor-pointer flex items-center gap-1">
+                        <span class="text-[8px] text-champagne font-semibold">${tier.label.split(' ')[0]}</span>
+                        <span>${escapeHTML(ing)}</span>
+                    </button>`;
+                });
+            });
+
+            return html || '<span class="text-xs text-graphite/60">No olfactory notes recorded.</span>';
+        }
+
+        function deleteEntry(id) {
+            collection = collection.filter(i => i.id !== id);
+            saveCollection();
+            closeDetailModal();
+            renderCollection();
+            showToast('Entry removed');
+        }
+
+        /* ================= FORM LOGIC (NEW & EDIT) ================= */
+        function populatePurchaseYearOptions() {
+            const yearSelect = document.getElementById('input-purchase-year');
+            if (!yearSelect) return;
+            const currentYear = new Date().getFullYear();
+            const startYear = 2023;
+            const maxYear = Math.max(startYear, currentYear);
+            let optionsHTML = '';
+            for (let y = maxYear; y >= startYear; y--) {
+                optionsHTML += `<option value="${y}">${y}</option>`;
+            }
+            yearSelect.innerHTML = optionsHTML;
+        }
+
+        function syncPurchaseDateFromSelects() {
+            const month = document.getElementById('input-purchase-month')?.value || '01';
+            const year = document.getElementById('input-purchase-year')?.value || String(new Date().getFullYear());
+            const hidden = document.getElementById('input-purchase-date');
+            if (hidden) hidden.value = `${year}-${month}`;
+        }
+
+        function setPurchaseDateSelects(dateStr) {
+            const now = new Date();
+            const defaultYear = String(Math.max(2023, now.getFullYear()));
+            const defaultMonth = String(now.getMonth() + 1).padStart(2, '0');
+            let year = defaultYear;
+            let month = defaultMonth;
+
+            if (dateStr && dateStr.includes('-')) {
+                const parts = dateStr.split('-');
+                year = parts[0] || defaultYear;
+                month = parts[1] || defaultMonth;
+            }
+
+            const yearSelect = document.getElementById('input-purchase-year');
+            const monthSelect = document.getElementById('input-purchase-month');
+            if (yearSelect) {
+                if (![...yearSelect.options].some(o => o.value === year)) {
+                    const opt = document.createElement('option');
+                    opt.value = year;
+                    opt.textContent = year;
+                    yearSelect.appendChild(opt);
+                }
+                yearSelect.value = year;
+            }
+            if (monthSelect) monthSelect.value = month;
+            syncPurchaseDateFromSelects();
+        }
+
+        function onCategoryChange() {
+            const category = document.querySelector('input[name="category"]:checked')?.value || 'Bottle';
+            renderVolumePresets(category);
+            const giftedRow = document.getElementById('gifted-row');
+            if (giftedRow) {
+                giftedRow.classList.toggle('hidden', category === 'Bottle');
+            }
+        }
+
+        function renderVolumePresets(category, currentVolume = null) {
+            const container = document.getElementById('volume-options-container');
+            const customWrapper = document.getElementById('custom-volume-wrapper');
+            const volInput = document.getElementById('input-volume');
+            if (!container || !volInput) return;
+
+            const presets = VOLUME_PRESETS[category] || VOLUME_PRESETS.Bottle;
+            const isPresetMatch = currentVolume !== null && presets.includes(Number(currentVolume));
+
+            let html = presets.map(v => {
+                const active = isPresetMatch && Number(currentVolume) === v;
+                return `<button type="button" onclick="selectPresetVolume(${v})" class="vol-preset-btn min-h-[34px] px-3 rounded-xl border text-[11px] font-medium transition cursor-pointer ${
+                    active ? 'bg-charcoal text-white border-charcoal' : 'bg-alabaster text-charcoal border-hairline'
+                }">${v} mL</button>`;
+            }).join('');
+
+            const isCustom = currentVolume !== null && !isPresetMatch;
+            html += `<button type="button" onclick="selectCustomVolume()" class="vol-preset-btn min-h-[34px] px-3 rounded-xl border text-[11px] font-medium transition cursor-pointer ${
+                isCustom ? 'bg-charcoal text-white border-charcoal' : 'bg-alabaster text-graphite border-hairline'
+            }">Other</button>`;
+
+            container.innerHTML = html;
+
+            if (isCustom) {
+                customWrapper.classList.remove('hidden');
+                volInput.value = currentVolume;
+            } else if (isPresetMatch) {
+                customWrapper.classList.add('hidden');
+                volInput.value = currentVolume;
+            } else {
+                customWrapper.classList.add('hidden');
+                volInput.value = presets[2] || presets[0];
+                const defaultBtn = container.querySelectorAll('.vol-preset-btn')[2] || container.querySelector('.vol-preset-btn');
+                if (defaultBtn) {
+                    defaultBtn.classList.remove('bg-alabaster', 'text-charcoal', 'border-hairline');
+                    defaultBtn.classList.add('bg-charcoal', 'text-white', 'border-charcoal');
+                }
+            }
+            updateLivePricePerMl();
+        }
+
+        function selectPresetVolume(val) {
+            const volInput = document.getElementById('input-volume');
+            const customWrapper = document.getElementById('custom-volume-wrapper');
+            if (volInput) volInput.value = val;
+            if (customWrapper) customWrapper.classList.add('hidden');
+
+            document.querySelectorAll('.vol-preset-btn').forEach(btn => {
+                const isMatch = btn.textContent.trim() === `${val} mL`;
+                btn.classList.toggle('bg-charcoal', isMatch);
+                btn.classList.toggle('text-white', isMatch);
+                btn.classList.toggle('border-charcoal', isMatch);
+                btn.classList.toggle('bg-alabaster', !isMatch);
+                btn.classList.toggle('text-charcoal', !isMatch);
+                btn.classList.toggle('border-hairline', !isMatch);
+            });
+            updateLivePricePerMl();
+        }
+
+        function selectCustomVolume() {
+            const customWrapper = document.getElementById('custom-volume-wrapper');
+            const volInput = document.getElementById('input-volume');
+            if (customWrapper) customWrapper.classList.remove('hidden');
+            if (volInput) {
+                volInput.value = '';
+                volInput.focus();
+            }
+            document.querySelectorAll('.vol-preset-btn').forEach(btn => {
+                const isOther = btn.textContent.trim() === 'Other';
+                btn.classList.toggle('bg-charcoal', isOther);
+                btn.classList.toggle('text-white', isOther);
+                btn.classList.toggle('border-charcoal', isOther);
+                btn.classList.toggle('bg-alabaster', !isOther);
+                btn.classList.toggle('border-hairline', !isOther);
+            });
+            updateLivePricePerMl();
         }
 
         function updateLivePricePerMl() {
-            const vol = parseFloat(document.getElementById('input-volume').value);
-            const price = parseFloat(document.getElementById('input-price').value);
-            const display = document.getElementById('live-price-ml');
-            if (vol > 0 && !isNaN(price)) {
-                display.textContent = `${formatCurrency(price / vol)} / mL`;
+            const vol = parseFloat(document.getElementById('input-volume')?.value) || 0;
+            const price = parseFloat(document.getElementById('input-price')?.value) || 0;
+            const label = document.getElementById('live-price-ml');
+            if (!label) return;
+            const perMl = vol > 0 ? price / vol : 0;
+            label.textContent = `$${perMl.toFixed(2)}/mL`;
+        }
+
+        /* ================= PHOTO HANDLING ================= */
+        function setPhotoPreview(src) {
+            currentPhotoData = src || '';
+            const img = document.getElementById('photo-preview-img');
+            const placeholder = document.getElementById('photo-preview-placeholder');
+            if (!img || !placeholder) return;
+
+            if (currentPhotoData) {
+                img.src = currentPhotoData;
+                img.classList.remove('hidden');
+                placeholder.classList.add('hidden');
             } else {
-                display.textContent = '$0.00 / mL';
+                img.src = '';
+                img.classList.add('hidden');
+                placeholder.classList.remove('hidden');
             }
         }
 
         function handlePhotoUrlInput(url) {
-            currentPhotoData = url.trim();
-            updatePhotoPreview(currentPhotoData);
+            setPhotoPreview(url.trim());
         }
 
         function handlePhotoFileUpload(event) {
-            const file = event.target.files[0];
+            const file = event.target.files?.[0];
             if (!file) return;
-            document.getElementById('input-photo-url').value = '';
             const reader = new FileReader();
             reader.onload = function(e) {
                 const img = new Image();
                 img.onload = function() {
-                    const MAX_DIM = 650;
-                    let w = img.width, h = img.height;
-                    if (w > MAX_DIM || h > MAX_DIM) {
-                        if (w > h) { h = Math.round((h * MAX_DIM) / w); w = MAX_DIM; }
-                        else { w = Math.round((w * MAX_DIM) / h); h = MAX_DIM; }
-                    }
                     const canvas = document.createElement('canvas');
-                    canvas.width = w; canvas.height = h;
+                    const maxDim = 600;
+                    let w = img.width;
+                    let h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        if (w > h) {
+                            h = Math.round((h * maxDim) / w);
+                            w = maxDim;
+                        } else {
+                            w = Math.round((w * maxDim) / h);
+                            h = maxDim;
+                        }
+                    }
+                    canvas.width = w;
+                    canvas.height = h;
                     const ctx = canvas.getContext('2d');
                     ctx.fillStyle = '#FFFFFF';
                     ctx.fillRect(0, 0, w, h);
                     ctx.drawImage(img, 0, 0, w, h);
-                    currentPhotoData = canvas.toDataURL('image/jpeg', 0.85);
-                    updatePhotoPreview(currentPhotoData);
+                    const compressed = canvas.toDataURL('image/jpeg', 0.82);
+                    document.getElementById('input-photo-url').value = '';
+                    setPhotoPreview(compressed);
                 };
                 img.src = e.target.result;
             };
             reader.readAsDataURL(file);
         }
 
-        function updatePhotoPreview(src) {
-            const previewImg = document.getElementById('photo-preview-img');
-            const placeholder = document.getElementById('photo-preview-placeholder');
-            if (src) {
-                previewImg.src = src;
-                previewImg.classList.remove('hidden');
-                placeholder.classList.add('hidden');
+        function clearPhotoSelection() {
+            document.getElementById('input-photo-url').value = '';
+            document.getElementById('input-photo-file').value = '';
+            setPhotoPreview('');
+        }
+
+        /* ================= COLOR PICKER (EDIT MODE) ================= */
+        function handleColorChange(slot) {
+            const c1 = document.getElementById('input-color-1').value;
+            const c2 = document.getElementById('input-color-2').value;
+            if (slot === 1) {
+                selectedColors[0] = c1;
             } else {
-                previewImg.src = '';
-                previewImg.classList.add('hidden');
-                placeholder.classList.remove('hidden');
+                if (!selectedColors[0]) selectedColors[0] = c1;
+                selectedColors[1] = c2;
+            }
+            updateColorPreviewUI();
+        }
+
+        function clearColors() {
+            selectedColors = [];
+            updateColorPreviewUI();
+        }
+
+        function updateColorPreviewUI() {
+            const l1 = document.getElementById('color-1-label');
+            const l2 = document.getElementById('color-2-label');
+            const preview = document.getElementById('color-preview-display');
+            if (!l1 || !l2 || !preview) return;
+
+            l1.textContent = selectedColors[0] ? selectedColors[0].toUpperCase() : 'Color 1 (None)';
+            l2.textContent = selectedColors[1] ? selectedColors[1].toUpperCase() : 'Color 2 (None)';
+
+            if (selectedColors.length === 0) {
+                preview.innerHTML = 'No color';
+            } else {
+                preview.innerHTML = renderColorDotsHTML(selectedColors);
             }
         }
 
-        function clearPhotoSelection() {
-            currentPhotoData = '';
-            const urlInput = document.getElementById('input-photo-url');
-            if (urlInput) urlInput.value = '';
-            const fileInput = document.getElementById('input-photo-file');
-            if (fileInput) fileInput.value = '';
-            updatePhotoPreview('');
+        /* ================= SMART NOTES AUTO-FILL ================= */
+        function clearAutoFillBox() {
+            const box = document.getElementById('input-notes-paragraph');
+            const status = document.getElementById('smart-parse-status');
+            if (box) box.value = '';
+            if (status) {
+                status.innerHTML = 'Paste text and press <strong>Auto-Fill</strong> to extract 前調 / 中調 / 後調 and Top / Heart / Base notes.';
+            }
         }
 
-        function resetForm() {
+        function parseNotesParagraph(showFeedback = false) {
+            const raw = document.getElementById('input-notes-paragraph')?.value || '';
+            const status = document.getElementById('smart-parse-status');
+            if (!raw.trim()) {
+                if (showFeedback && status) status.textContent = 'Please paste a fragrance description first.';
+                return;
+            }
+
+            let topText = '';
+            let heartText = '';
+            let baseText = '';
+
+            // Match Chinese labels
+            const zhTopMatch = raw.match(/(?:前調|前味|初調|頭調)\s*[:：]\s*([^\n\r;；。]+)/i);
+            const zhHeartMatch = raw.match(/(?:中調|中味|核心調|主調)\s*[:：]\s*([^\n\r;；。]+)/i);
+            const zhBaseMatch = raw.match(/(?:後調|後味|基調|尾調)\s*[:：]\s*([^\n\r;；。]+)/i);
+
+            // Match English labels (including natural sentences like "Top notes are A, B and C; Heart notes are...")
+            const enTopMatch = raw.match(/(?:top\s*notes?\s*(?:are|is|:)?|head\s*notes?\s*(?:are|is|:)?)\s*([^;\n\r.]+?)(?=(?:[;\n\r.]|\b(?:middle|heart|base|bottom)\s*notes?\b|$))/i);
+            const enHeartMatch = raw.match(/(?:(?:middle|heart)\s*notes?\s*(?:are|is|:)?)\s*([^;\n\r.]+?)(?=(?:[;\n\r.]|\b(?:base|bottom)\s*notes?\b|$))/i);
+            const enBaseMatch = raw.match(/(?:(?:base|bottom)\s*notes?\s*(?:are|is|:)?)\s*([^;\n\r.]+?)(?=(?:[;\n\r.]|$))/i);
+
+            if (zhTopMatch) topText = zhTopMatch[1];
+            if (zhHeartMatch) heartText = zhHeartMatch[1];
+            if (zhBaseMatch) baseText = zhBaseMatch[1];
+
+            if (!topText && enTopMatch) topText = enTopMatch[1];
+            if (!heartText && enHeartMatch) heartText = enHeartMatch[1];
+            if (!baseText && enBaseMatch) baseText = enBaseMatch[1];
+
+            // Fallback if plain list without labels was pasted
+            if (!topText && !heartText && !baseText) {
+                topText = raw;
+            }
+
+            const assignTier = (text, zhId, enId) => {
+                if (!text) return;
+                const tokens = tokenizeIngredientList(text);
+                if (tokens.length === 0) return;
+                if (/[\u4e00-\u9fff]/.test(text)) {
+                    document.getElementById(zhId).value = tokens.join('、');
+                } else {
+                    document.getElementById(enId).value = tokens.join(', ');
+                }
+            };
+
+            assignTier(topText, 'input-top-notes-zh', 'input-top-notes-en');
+            assignTier(heartText, 'input-heart-notes-zh', 'input-heart-notes-en');
+            assignTier(baseText, 'input-base-notes-zh', 'input-base-notes-en');
+
+            if (showFeedback && status) {
+                status.textContent = 'Notes extracted & capitalized into the olfactory fields below.';
+            }
+        }
+
+        /* ================= FORM SUBMIT, RESET & EDIT ================= */
+        function resetFormToNew() {
             document.getElementById('purchase-form').reset();
             document.getElementById('entry-id').value = '';
             document.getElementById('form-page-title').textContent = 'New Purchase';
             document.getElementById('submit-btn-text').textContent = 'Save Entry';
             document.getElementById('edit-color-picker-section').classList.add('hidden');
-            const emptyCheckbox = document.getElementById('input-is-empty');
-            if (emptyCheckbox) emptyCheckbox.checked = false;
-            document.getElementById('gifted-row').classList.add('hidden');
-            document.getElementById('input-price').disabled = false;
-            document.getElementById('input-price').classList.remove('opacity-60', 'bg-hairline/40');
-            const statusEl = document.getElementById('smart-parse-status');
-            if (statusEl) {
-                statusEl.innerHTML = 'Paste text and press <strong>Auto-Fill</strong> to extract 前調 / 中調 / 後調 and Top / Heart / Base notes.';
-                statusEl.className = 'text-[9px] text-graphite/75';
-            }
-            renderVolumeOptions('Bottle', 50);
-            setDefaultDateSelectors();
-            clearColors();
-            updateLivePricePerMl();
+            document.getElementById('input-is-empty').checked = false;
+            selectedColors = [];
+            updateColorPreviewUI();
             clearPhotoSelection();
+            clearAutoFillBox();
+            setPurchaseDateSelects('');
+            document.querySelector('input[name="category"][value="Bottle"]').checked = true;
+            onCategoryChange();
         }
 
-        /* ================= SMART NOTES AUTO-FILL (中 & EN) ================= */
-
-        function clearAutoFillBox() {
-            const notesPara = document.getElementById('input-notes-paragraph');
-            if (notesPara) {
-                notesPara.value = '';
-                notesPara.focus();
+        function clearFormEntries() {
+            const editId = document.getElementById('entry-id').value;
+            if (editId) {
+                const item = collection.find(i => i.id === editId);
+                if (item) {
+                    populateFormForEdit(item);
+                    showToast('Reverted changes');
+                    return;
+                }
             }
-            const statusEl = document.getElementById('smart-parse-status');
-            if (statusEl) {
-                statusEl.innerHTML = 'Paste text and press <strong>Auto-Fill</strong> to extract 前調 / 中調 / 後調 and Top / Heart / Base notes.';
-                statusEl.className = 'text-[9px] text-graphite/75';
-            }
-            showToast('Auto-fill box cleared');
+            resetFormToNew();
+            showToast('Form cleared');
         }
 
-        function parseNotesParagraph(manualTrigger = false) {
-            if (!manualTrigger) return;
-
-            const rawText = document.getElementById('input-notes-paragraph').value;
-            const statusEl = document.getElementById('smart-parse-status');
-            if (!rawText.trim()) {
-                showToast('Paste fragrance notes first');
-                return;
-            }
-
-            // Normalize mobile Safari/Chrome non-breaking spaces, full-width colons, and line breaks
-            const normalized = rawText
-                .replace(/\u00A0/g, ' ')
-                .replace(/\r\n/g, '\n')
-                .replace(/：/g, ':');
-
-            // Split lines AND handle single-line slash/semicolon-separated strings
-            const rawLines = normalized.split('\n').map(line => line.trim()).filter(Boolean);
-            const segments = [];
-            rawLines.forEach(line => {
-                // Split when another tier label appears mid-line (e.g., "Top notes are A, B and C; Heart notes are D, E and F")
-                const splitInline = line.split(/(?=(?:前調|前味|初調|頭調|中調|中味|核心調|心調|後調|後味|基調|尾調|top\s*(?:notes?)?|head\s*(?:notes?)?|heart\s*(?:notes?)?|middle\s*(?:notes?)?|mid\s*(?:notes?)?|base\s*(?:notes?)?|dry\s*-?\s*down\s*(?:notes?)?)\s*(?:[:\-–—]|\b(?:are|is|include|includes|consist\s+of|feature|features)\b))/i);
-                splitInline.forEach(part => {
-                    part.split(/[;；|｜]/).forEach(s => {
-                        const trimmed = s.trim().replace(/^[/／]+|[/／]+$/g, '').trim();
-                        if (trimmed) segments.push(trimmed);
-                    });
-                });
-            });
-
-            const labelRegex = /^(前調|前味|初調|頭調|中調|中味|核心調|心調|後調|後味|基調|尾調|top\s*(?:notes?)?|head\s*(?:notes?)?|heart\s*(?:notes?)?|middle\s*(?:notes?)?|mid\s*(?:notes?)?|base\s*(?:notes?)?|dry\s*-?\s*down\s*(?:notes?)?)\s*(?:[:\-–—]\s*|\b(?:are|is|include|includes|consist\s+of|feature|features)\b\s*|\s+)(.*)$/i;
-
-            const buckets = {
-                topZh: [], topEn: [],
-                heartZh: [], heartEn: [],
-                baseZh: [], baseEn: []
-            };
-
-            const classifyTier = (label) => {
-                const l = label.toLowerCase().replace(/\s+/g, '');
-                if (/^(前調|前味|初調|頭調|top|head)/.test(l)) return 'top';
-                if (/^(中調|中味|核心調|心調|heart|middle|mid)/.test(l)) return 'heart';
-                if (/^(後調|後味|基調|尾調|base|drydown)/.test(l)) return 'base';
-                return null;
-            };
-
-            const hasCJK = (text) => /[\u4e00-\u9fff\u3400-\u4dbf]/.test(text);
-
-            // Optional auto-detection of 香調 (General Notes) if present in pasted text
-            const familyMatch = normalized.match(/(?:香調|olfactory\s*family|fragrance\s*family)\s*[:\-–—]\s*([^\n;；]+)/i);
-            if (familyMatch && familyMatch[1]) {
-                const famText = familyMatch[1].trim();
-                const famSelect = document.getElementById('input-general-notes');
-                if (famSelect && !famSelect.value) {
-                    if (/花香|floral/i.test(famText)) famSelect.value = '花香調';
-                    else if (/清新|柑橘|水生|綠葉|fresh|citrus|aquatic|green/i.test(famText)) famSelect.value = '清新調';
-                    else if (/木質|woody|cedar|sandalwood/i.test(famText)) famSelect.value = '木質調';
-                    else if (/琥珀|東方|辛香|amber|oriental|spicy/i.test(famText)) famSelect.value = '琥珀調';
-                }
-            }
-
-            segments.forEach(seg => {
-                const match = seg.match(labelRegex);
-                if (!match) return;
-                const tier = classifyTier(match[1]);
-                const content = match[2]
-                    .replace(/^(?:are|is|include|includes|consist\s+of|feature|features)\b\s*/i, '')
-                    .replace(/\s+(?:and|&)\s+/gi, ', ')
-                    .replace(/[。\.]+$/g, '')
-                    .trim();
-                if (!tier || !content) return;
-
-                if (hasCJK(content)) {
-                    const zhClean = content
-                        .replace(/[A-Za-z()[\]]+/g, '')
-                        .replace(/\s+/g, ' ')
-                        .replace(/^[、,，\s]+|[、,，\s]+$/g, '')
-                        .trim();
-                    if (zhClean) buckets[`${tier}Zh`].push(zhClean);
-
-                    const split = splitBilingualString(content);
-                    if (split.en) buckets[`${tier}En`].push(split.en);
-                } else {
-                    const formattedEn = formatIngredientsField(content, 'en');
-                    if (formattedEn) buckets[`${tier}En`].push(formattedEn);
-                }
-            });
-
-            let filledCount = 0;
-            if (buckets.topZh.length) { document.getElementById('input-top-notes-zh').value = buckets.topZh.join('、'); filledCount++; }
-            if (buckets.topEn.length) { document.getElementById('input-top-notes-en').value = formatIngredientsField(buckets.topEn.join(', '), 'en'); filledCount++; }
-            if (buckets.heartZh.length) { document.getElementById('input-heart-notes-zh').value = buckets.heartZh.join('、'); filledCount++; }
-            if (buckets.heartEn.length) { document.getElementById('input-heart-notes-en').value = formatIngredientsField(buckets.heartEn.join(', '), 'en'); filledCount++; }
-            if (buckets.baseZh.length) { document.getElementById('input-base-notes-zh').value = buckets.baseZh.join('、'); filledCount++; }
-            if (buckets.baseEn.length) { document.getElementById('input-base-notes-en').value = formatIngredientsField(buckets.baseEn.join(', '), 'en'); filledCount++; }
-            if (filledCount > 0) {
-                if (statusEl) {
-                    statusEl.textContent = 'Notes extracted & filled into respective rows.';
-                    statusEl.className = 'text-[9px] text-champagne font-medium';
-                }
-                showToast('Auto-filled note rows successfully');
-            } else {
-                if (statusEl) {
-                    statusEl.textContent = 'No 前調: / 中調: / 後調: or Top: / Heart: / Base: lines detected.';
-                    statusEl.className = 'text-[9px] text-graphite/75';
-                }
-                showToast('No matching note labels found');
-            }
-        }
-
-        function cancelForm() {
-            resetForm();
-            switchView('collection');
-        }
-
-        function startEditEntry(id) {
-            const item = collection.find(p => p.id === id);
-            if (!item) return;
-
-            switchView('new', true);
+        function populateFormForEdit(item) {
             document.getElementById('entry-id').value = item.id;
-            document.getElementById('form-page-title').textContent = 'Edit Fragrance Entry';
-            document.getElementById('submit-btn-text').textContent = 'Save Changes';
-            document.getElementById('edit-color-picker-section').classList.remove('hidden');
-            const emptyCheckbox = document.getElementById('input-is-empty');
-            if (emptyCheckbox) emptyCheckbox.checked = Boolean(item.isEmpty);
+            document.getElementById('form-page-title').textContent = 'Edit Entry';
+            document.getElementById('submit-btn-text').textContent = 'Update Entry';
 
-            document.querySelectorAll('input[name="category"]').forEach(r => r.checked = (r.value === item.category));
-            onCategoryChange(item.volume);
+            const catRadio = document.querySelector(`input[name="category"][value="${item.category}"]`);
+            if (catRadio) catRadio.checked = true;
+            onCategoryChange();
 
-            document.getElementById('input-brand').value = item.brand;
-            document.getElementById('input-name').value = item.name;
-            document.getElementById('input-price').value = item.price;
-            document.getElementById('input-merchant').value = item.merchant;
+            document.getElementById('input-brand').value = item.brand || '';
+            document.getElementById('input-name').value = item.name || '';
+            renderVolumePresets(item.category, item.volume);
+            document.getElementById('input-price').value = item.price ?? '';
+            updateLivePricePerMl();
+
             document.getElementById('input-gifted').value = item.giftedBy || '';
-            const normalizedYM = item.purchaseDate && /^\d{4}-\d{2}/.test(item.purchaseDate)
-                ? item.purchaseDate.slice(0, 7)
-                : `${item.year}-${String(item.month || 1).padStart(2, '0')}`;
-            setPurchaseDateSelectors(normalizedYM);
+            document.getElementById('input-merchant').value = item.merchant || '';
+            setPurchaseDateSelects(item.purchaseDate);
 
-            clearColors();
-            if (item.color) {
-                const parts = item.color.split('/').map(s => s.trim());
-                if (parts[0] && parts[0].startsWith('#')) {
-                    document.getElementById('input-color-1').value = parts[0];
-                    color1Selected = true;
-                }
-                if (parts[1] && parts[1].startsWith('#')) {
-                    document.getElementById('input-color-2').value = parts[1];
-                    color2Selected = true;
-                }
-                updateColorPreview();
-            }
+            document.getElementById('input-photo-url').value = item.photo && !item.photo.startsWith('data:') ? item.photo : '';
+            setPhotoPreview(item.photo || '');
 
             document.getElementById('input-general-notes').value = item.generalNotes || '';
-            document.getElementById('input-top-notes-zh').value = item.topNotesZh || '';
-            document.getElementById('input-top-notes-en').value = item.topNotesEn || '';
-            document.getElementById('input-heart-notes-zh').value = item.heartNotesZh || '';
-            document.getElementById('input-heart-notes-en').value = item.heartNotesEn || '';
-            document.getElementById('input-base-notes-zh').value = item.baseNotesZh || '';
-            document.getElementById('input-base-notes-en').value = item.baseNotesEn || '';
+            document.getElementById('input-top-notes-zh').value = item.topNotes?.zh || '';
+            document.getElementById('input-top-notes-en').value = item.topNotes?.en || '';
+            document.getElementById('input-heart-notes-zh').value = item.heartNotes?.zh || '';
+            document.getElementById('input-heart-notes-en').value = item.heartNotes?.en || '';
+            document.getElementById('input-base-notes-zh').value = item.baseNotes?.zh || '';
+            document.getElementById('input-base-notes-en').value = item.baseNotes?.en || '';
             document.getElementById('input-remarks').value = item.remarks || '';
 
-            updateLivePricePerMl();
-            currentPhotoData = item.photo || '';
-            document.getElementById('input-photo-url').value = currentPhotoData.startsWith('http') ? currentPhotoData : '';
-            updatePhotoPreview(currentPhotoData);
+            // Show Edit-only controls (Colors & Empty status)
+            document.getElementById('edit-color-picker-section').classList.remove('hidden');
+            selectedColors = Array.isArray(item.colors) ? [...item.colors] : [];
+            if (selectedColors[0]) document.getElementById('input-color-1').value = selectedColors[0];
+            if (selectedColors[1]) document.getElementById('input-color-2').value = selectedColors[1];
+            updateColorPreviewUI();
+            document.getElementById('input-is-empty').checked = Boolean(item.isEmpty);
         }
 
         function handleFormSubmit(event) {
             event.preventDefault();
+            syncPurchaseDateFromSelects();
 
-            const id = document.getElementById('entry-id').value;
-            const category = document.querySelector('input[name="category"]:checked').value;
-            const brand = document.getElementById('input-brand').value.trim().toUpperCase();
-            const name = document.getElementById('input-name').value.trim();
-            const volume = parseFloat(document.getElementById('input-volume').value);
-            const price = category === 'Sample' ? 0 : parseFloat(document.getElementById('input-price').value);
-            const giftedBy = category === 'Sample' ? document.getElementById('input-gifted').value.trim() : '';
-            const merchant = document.getElementById('input-merchant').value.trim();
-            const purchaseDate = document.getElementById('input-purchase-date').value;
-            const [yearStr, monthStr] = purchaseDate ? purchaseDate.split('-') : ['2026', '11'];
-            const year = parseInt(yearStr, 10) || 2026;
-            const month = parseInt(monthStr, 10) || 11;
-            const generalNotes = document.getElementById('input-general-notes').value;
+            const existingId = document.getElementById('entry-id').value;
+            const category = document.querySelector('input[name="category"]:checked')?.value || 'Bottle';
 
-            const c1 = document.getElementById('input-color-1').value;
-            const c2 = document.getElementById('input-color-2').value;
-            let colorStr = '';
-            let isEmpty = false;
-            if (id) {
-                if (color1Selected && color2Selected) colorStr = `${c1.toUpperCase()} / ${c2.toUpperCase()}`;
-                else if (color1Selected) colorStr = c1.toUpperCase();
-                else if (color2Selected) colorStr = c2.toUpperCase();
-                const emptyCheckbox = document.getElementById('input-is-empty');
-                isEmpty = emptyCheckbox ? emptyCheckbox.checked : false;
-            }
+            const entryData = normalizeEntry({
+                id: existingId || `scent_${Date.now()}`,
+                category: category,
+                brand: document.getElementById('input-brand').value,
+                name: document.getElementById('input-name').value,
+                volume: parseFloat(document.getElementById('input-volume').value) || 0,
+                price: parseFloat(document.getElementById('input-price').value) || 0,
+                giftedBy: category !== 'Bottle' ? document.getElementById('input-gifted').value : '',
+                merchant: document.getElementById('input-merchant').value,
+                purchaseDate: document.getElementById('input-purchase-date').value,
+                photo: currentPhotoData,
+                generalNotes: document.getElementById('input-general-notes').value,
+                topNotes: {
+                    zh: document.getElementById('input-top-notes-zh').value,
+                    en: document.getElementById('input-top-notes-en').value
+                },
+                heartNotes: {
+                    zh: document.getElementById('input-heart-notes-zh').value,
+                    en: document.getElementById('input-heart-notes-en').value
+                },
+                baseNotes: {
+                    zh: document.getElementById('input-base-notes-zh').value,
+                    en: document.getElementById('input-base-notes-en').value
+                },
+                remarks: document.getElementById('input-remarks').value,
+                colors: existingId ? selectedColors.filter(Boolean).slice(0, 2) : [],
+                isEmpty: existingId ? document.getElementById('input-is-empty').checked : false,
+                createdAt: existingId
+                    ? (collection.find(i => i.id === existingId)?.createdAt || Date.now())
+                    : Date.now()
+            });
 
-            const entryData = {
-                id: id || 'perf-' + Date.now(),
-                category,
-                brand,
-                name,
-                color: colorStr,
-                isEmpty,
-                volume,
-                price,
-                giftedBy,
-                merchant,
-                purchaseDate,
-                month,
-                year,
-                generalNotes,
-                topNotesZh: formatIngredientsField(document.getElementById('input-top-notes-zh').value, 'zh'),
-                topNotesEn: formatIngredientsField(document.getElementById('input-top-notes-en').value, 'en'),
-                heartNotesZh: formatIngredientsField(document.getElementById('input-heart-notes-zh').value, 'zh'),
-                heartNotesEn: formatIngredientsField(document.getElementById('input-heart-notes-en').value, 'en'),
-                baseNotesZh: formatIngredientsField(document.getElementById('input-base-notes-zh').value, 'zh'),
-                baseNotesEn: formatIngredientsField(document.getElementById('input-base-notes-en').value, 'en'),
-                remarks: document.getElementById('input-remarks').value.trim(),
-                photo: currentPhotoData
-            };
-
-            if (id) {
-                const idx = collection.findIndex(p => p.id === id);
-                if (idx !== -1) collection[idx] = entryData;
-                showToast('Fragrance updated');
+            if (existingId) {
+                const idx = collection.findIndex(i => i.id === existingId);
+                if (idx >= 0) {
+                    collection[idx] = entryData;
+                } else {
+                    collection.unshift(entryData);
+                }
+                showToast('Entry updated');
             } else {
                 collection.unshift(entryData);
-                showToast(`${brand} saved`);
+                showToast('Saved to collection');
             }
 
             saveCollection();
-            resetForm();
+            resetFormToNew();
             switchView('collection');
         }
 
+        /* ================= UTILITIES & INIT ================= */
         function escapeHTML(str) {
-            if (!str) return '';
-            return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
         }
 
-        let toastTimeout;
         function showToast(message) {
             const toast = document.getElementById('toast');
-            document.getElementById('toast-message').textContent = message;
+            const msgEl = document.getElementById('toast-message');
+            if (!toast || !msgEl) return;
+
+            msgEl.textContent = message;
             toast.classList.remove('translate-y-20', 'opacity-0');
-            clearTimeout(toastTimeout);
-            toastTimeout = setTimeout(() => toast.classList.add('translate-y-20', 'opacity-0'), 3000);
+            toast.classList.add('translate-y-0', 'opacity-100');
+
+            if (toastTimer) clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toast.classList.add('translate-y-20', 'opacity-0');
+                toast.classList.remove('translate-y-0', 'opacity-100');
+            }, 2600);
         }
 
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') {
-                closeDetailModal();
-                closeCompareModal();
+        function setupEventListeners() {
+            const searchInput = document.getElementById('search-input');
+            if (searchInput) {
+                searchInput.addEventListener('input', (e) => {
+                    currentSearchQuery = e.target.value;
+                    renderCollection();
+                });
             }
+
+            const sortSelect = document.getElementById('sort-select');
+            if (sortSelect) {
+                sortSelect.addEventListener('change', (e) => {
+                    currentSortOrder = e.target.value;
+                    renderCollection();
+                });
+            }
+        }
+
+        window.addEventListener('DOMContentLoaded', () => {
+            initializeDynamicAppIcons();
+            populatePurchaseYearOptions();
+            setPurchaseDateSelects('');
+            loadCollection();
+            setupEventListeners();
+            onCategoryChange();
+            renderCollection();
+            if (window.lucide) lucide.createIcons();
         });
     </script>
 </body>
