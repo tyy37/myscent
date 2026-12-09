@@ -609,7 +609,7 @@
                         <button type="button" onclick="clearFormEntries()" class="min-h-[40px] px-3.5 rounded-full border border-hairline bg-white text-[10px] uppercase tracking-[0.12em] font-medium text-graphite active:text-charcoal transition shrink-0 cursor-pointer">
                             Clear Entry
                         </button>
-                        <button type="submit" id="submit-btn" class="flex-1 min-h-[42px] rounded-full bg-charcoal text-white text-[11px] uppercase tracking-[0.14em] font-medium active:bg-champagne transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer">
+                        <button type="submit" id="submit-btn" onclick="if(!document.getElementById('purchase-form').checkValidity()){ document.getElementById('purchase-form').reportValidity(); }" class="flex-1 min-h-[42px] rounded-full bg-charcoal text-white text-[11px] uppercase tracking-[0.14em] font-medium active:bg-champagne transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer">
                             <i data-lucide="check" class="w-3.5 h-3.5"></i>
                             <span id="submit-btn-text">Save Entry</span>
                         </button>
@@ -2043,7 +2043,9 @@
                 navNew.className = 'flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-full text-xs uppercase tracking-[0.12em] font-medium bg-charcoal text-white shadow-xs cursor-pointer';
                 navCollection.className = 'flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 rounded-full text-xs uppercase tracking-[0.12em] font-medium text-graphite active:text-charcoal cursor-pointer';
 
-                if (!isEditing) resetForm();
+                // Preserve draft data when switching back from Collection; only reset if leaving an edit session
+                const currentEntryId = document.getElementById('entry-id')?.value;
+                if (!isEditing && currentEntryId) resetForm();
             }
             window.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -2377,9 +2379,11 @@
 
             if (isPreset) {
                 if (customWrapper) customWrapper.classList.add('hidden');
+                volumeInput.required = false;
                 volumeInput.value = targetVol;
             } else {
                 if (customWrapper) customWrapper.classList.remove('hidden');
+                volumeInput.required = true;
                 volumeInput.value = targetVol || '';
             }
         }
@@ -2397,10 +2401,12 @@
 
             if (choice === 'others') {
                 customWrapper.classList.remove('hidden');
+                volumeInput.required = true;
                 volumeInput.value = '';
                 volumeInput.focus();
             } else {
                 customWrapper.classList.add('hidden');
+                volumeInput.required = false;
                 volumeInput.value = choice;
             }
             updateLivePricePerMl();
@@ -3144,6 +3150,13 @@
             const brand = document.getElementById('input-brand').value.trim().toUpperCase();
             const name = document.getElementById('input-name').value.trim();
             const volume = parseFloat(document.getElementById('input-volume').value);
+            if (isNaN(volume) || volume <= 0) {
+                showToast('Please enter a valid volume (mL)');
+                const customWrapper = document.getElementById('custom-volume-wrapper');
+                if (customWrapper) customWrapper.classList.remove('hidden');
+                document.getElementById('input-volume').focus();
+                return;
+            }
             const price = category === 'Sample' ? 0 : parseFloat(document.getElementById('input-price').value);
             const giftedBy = category === 'Sample' ? document.getElementById('input-gifted').value.trim() : '';
             const merchant = document.getElementById('input-merchant').value.trim();
